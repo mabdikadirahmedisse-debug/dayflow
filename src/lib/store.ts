@@ -1,0 +1,171 @@
+import { useSyncExternalStore, useRef } from 'react'
+import { COLLECTIONS, CollectionMap, CollectionName, DataState, Prefs, Profile } from './types'
+import { nowISO, uid } from './util'
+
+/**
+ * Local-first store. Every mutation:
+ *  1. updates memory synchronously (instant UI),
+ *  2. is persisted to localStorage (survives refresh / offline),
+ *  3. is appended to an outbox that the sync engine pushes to the cloud when configured & online.
+ * Records use client-generated UUIDs and are pushed as idempotent upserts, so retries never create duplicates.
+ */
+export interface OutboxItem { col: CollectionName | 'prefs'; id: string; deleted: boolean; ts: string }
+interface Change { col: CollectionName; id: string; before: unknown | null; after: unknown | null }
+
+export const defaultPrefs = (): Prefs => ({
+  theme: 'dark', accent: 'ivory', language: 'en', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+  dateFormat: 'MDY', weekStart: 1, workStart: '09:00', workEnd: '17:00', workDays: [1, 2, 3, 4, 5],
+  widgets: (['quickadd', 'today', 'overdue', 'upcoming', 'calendar', 'projects', 'habits', 'goals', 'finance', 'summary'] as const).map(id => ({ id, visible: true })),
+  notify: { browser: false, tasks: true, events: true, habits: true }, privacy: { hideAmounts: false }, baseCurrency: 'USD',
+  goalsText: [], categoriesText: [], onboarded: false,
+})
+const emptyData = (): DataState => Object.fromEntries(COLLECTIONS.map(c => [c, []])) as unknown as DataState
+
+interface State { userId: string | null; data: DataState; prefs: Prefs; profile: Profile | null; outbox: OutboxItem[]; loaded: boolean; prefsUpdatedAt: string }
+let state: State = { userId: null, data: emptyData(), prefs: defaultPrefs(), profile: null, outbox: [], loaded: false, prefsUpdatedAt: '' }
+const listeners = new Set<() => void>()
+const undoStack: { label: string; changes: Change[] }[] = []
+const emit = () => listeners.forEach(l => l())
+const key = (k: string) => `dayflow:${state.userId}:${k}`
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null
+function persist() {
+  if (!state.userId) return
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(flush, 120)
+}
+export function flush() {
+  if (!state.userId) return
+  try {
+    localStorage.setItem(key('data'), JSON.stringify(state.data))
+    localStorage.setItem(key('prefs'), JSON.stringify({ prefs: state.prefs, updatedAt: state.prefsUpdatedAt }))
+    localStorage.setItem(key('outbox'), JSON.stringify(state.outbox))
+    if (state.profile) localStorage.setItem(key('profile'), JSON.stringify(state.profile))
+    storageError = null
+  } catch (e) {
+    storageError = 'This browser refused to save more data (storage full). Recent changes are kept in memory only. Export your data or free space.'
+    console.error(e)
+  }
+  emit()
+}
+export let storageError: string | null = null
+if (typeof window !== 'undefined') window.addEventListener('beforeunload', () => { if (saveTimer) { clearTimeout(saveTimer); flush() } })
+
+export function loadUser(userId: string, profile: Profile) {
+  state = { ...state, userId }
+  const read = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(key(k)); return v ? JSON.parse(v) as T : d } catch { return d } }
+  const data = { ...emptyData(), ...read<Partial<DataState>>('data', {}) } as DataState
+  const p = read<{ prefs: Prefs; updatedAt: string } | null>('prefs', null)
+  state = { userId, data, prefs: { ...defaultPrefs(), ...(p?.prefs ?? {}) }, prefsUpdatedAt: p?.updatedAt ?? '', profile: read('profile', profile) ?? profile, outbox: read('outbox', []), loaded: true }
+  if (!state.profile?.email) state.profile = profile
+  undoStack.length = 0; emit()
+}
+export function unloadUser() { if (saveTimer) { clearTimeout(saveTimer); flush() } state = { userId: null, data: emptyData(), prefs: defaultPrefs(), profile: null, outbox: [], loaded: false, prefsUpdatedAt: '' }; emit() }
+export function wipeUserData(userId: string) { for (const k of ['data', 'prefs', 'outbox', 'profile', 'sync', 'fired']) localStorage.removeItem(`dayflow:${userId}:${k}`) }
+
+// Cross-tab sync on the same device
+if (typeof window !== 'undefined') window.addEventListener('storage', e => {
+  if (!state.userId || !e.key?.startsWith(`dayflow:${state.userId}:`)) return
+  if (e.key.endsWith(':data') && e.newValue) { state = { ...state, data: { ...emptyData(), ...JSON.parse(e.newValue) } }; emit() }
+  if (e.key.endsWith(':prefs') && e.newValue) { const p = JSON.parse(e.newValue); state = { ...state, prefs: { ...defaultPrefs(), ...p.prefs }, prefsUpdatedAt: p.updatedAt }; emit() }
+})
+
+export const getState = () => state
+export const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+export function useStore<T>(sel: (s: State) => T): T {
+  // Cache per (state, selector): selectors may close over props (e.g. a task id), so a new
+  // selector must be re-evaluated even when the store itself has not changed.
+  // Selectors must return existing references (fields, .find results) to keep snapshots stable.
+  const last = useRef<{ s: State; sel: (s: State) => T; v: T } | null>(null)
+  return useSyncExternalStore(subscribe, () => {
+    if (last.current && last.current.s === state && last.current.sel === sel) return last.current.v
+    const v = sel(state); last.current = { s: state, sel, v }; return v
+  })
+}
+export const useData = <K extends CollectionName>(c: K) => useStore(s => s.data[c]) as CollectionMap[K][]
+export const usePrefs = () => useStore(s => s.prefs)
+
+function applyChanges(changes: Change[], record = true, label = '') {
+  const data = { ...state.data } as Record<CollectionName, { id: string }[]>
+  const touched = new Set<CollectionName>()
+  for (const ch of changes) {
+    if (!touched.has(ch.col)) { data[ch.col] = [...data[ch.col]]; touched.add(ch.col) }
+    const arr = data[ch.col]; const i = arr.findIndex(x => x.id === ch.id)
+    if (ch.after) { if (i >= 0) arr[i] = ch.after as { id: string }; else arr.push(ch.after as { id: string }) }
+    else if (i >= 0) arr.splice(i, 1)
+  }
+  const ts = nowISO()
+  const outbox = [...state.outbox.filter(o => !changes.some(c => c.col === o.col && c.id === o.id)), ...changes.map(c => ({ col: c.col, id: c.id, deleted: !c.after, ts }))]
+  state = { ...state, data: data as unknown as DataState, outbox }
+  if (record && label) { undoStack.push({ label, changes }); if (undoStack.length > 50) undoStack.shift() }
+  persist(); emit()
+}
+
+/** Batch API: collect several mutations into one undoable unit. */
+export class Tx {
+  changes: Change[] = []
+  private find<K extends CollectionName>(col: K, id: string): CollectionMap[K] | undefined {
+    const pending = [...this.changes].reverse().find(c => c.col === col && c.id === id)
+    if (pending) return (pending.after ?? undefined) as CollectionMap[K] | undefined
+    return (state.data[col] as CollectionMap[K][]).find(x => x.id === id)
+  }
+  get<K extends CollectionName>(col: K, id: string) { return this.find(col, id) }
+  insert<K extends CollectionName>(col: K, item: Omit<CollectionMap[K], 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): CollectionMap[K] {
+    const ts = nowISO(); const full = { ...item, id: item.id ?? uid(), createdAt: ts, updatedAt: ts } as CollectionMap[K]
+    this.changes.push({ col, id: full.id, before: this.find(col, full.id) ?? null, after: full }); return full
+  }
+  update<K extends CollectionName>(col: K, id: string, patch: Partial<CollectionMap[K]>): CollectionMap[K] | undefined {
+    const cur = this.find(col, id); if (!cur) return
+    const next = { ...cur, ...patch, updatedAt: nowISO() }; this.changes.push({ col, id, before: cur, after: next }); return next
+  }
+  remove<K extends CollectionName>(col: K, id: string) {
+    const cur = this.find(col, id); if (!cur) return; this.changes.push({ col, id, before: cur, after: null })
+  }
+}
+export function tx<R>(label: string, fn: (t: Tx) => R): R {
+  const t = new Tx(); const r = fn(t)
+  // collapse multiple changes to the same record (keep first before, last after)
+  const merged = new Map<string, Change>()
+  for (const c of t.changes) { const k = c.col + ':' + c.id; const prev = merged.get(k); merged.set(k, prev ? { ...c, before: prev.before } : c) }
+  if (merged.size) applyChanges([...merged.values()], true, label)
+  return r
+}
+export function undo(): string | null {
+  const u = undoStack.pop(); if (!u) return null
+  applyChanges(u.changes.map(c => ({ col: c.col, id: c.id, before: c.after, after: c.before ? { ...(c.before as object), updatedAt: nowISO() } : null })).reverse(), false)
+  return u.label
+}
+export const canUndo = () => undoStack.length > 0
+
+export function setPrefs(patch: Partial<Prefs>) {
+  state = { ...state, prefs: { ...state.prefs, ...patch }, prefsUpdatedAt: nowISO(), outbox: [...state.outbox.filter(o => o.col !== 'prefs'), { col: 'prefs', id: 'prefs', deleted: false, ts: nowISO() }] }
+  persist(); emit()
+}
+export function setProfile(patch: Partial<Profile>) { if (!state.profile) return; state = { ...state, profile: { ...state.profile, ...patch }, outbox: [...state.outbox.filter(o => o.col !== 'prefs'), { col: 'prefs', id: 'prefs', deleted: false, ts: nowISO() }] }; persist(); emit() }
+
+// ---- Sync-engine hooks (used by sync.ts) ----
+export function takeOutbox(): OutboxItem[] { return state.outbox }
+export function ackOutbox(items: OutboxItem[]) {
+  state = { ...state, outbox: state.outbox.filter(o => !items.some(i => i.col === o.col && i.id === o.id && i.ts === o.ts)) }; persist(); emit()
+}
+/** Merge remote rows (last-write-wins by updatedAt). Local pending edits newer than remote win. */
+export function mergeRemote(col: CollectionName, rows: { id: string; data: Record<string, unknown> | null; deleted: boolean; updated_at: string }[]) {
+  if (!rows.length) return
+  const arr = [...state.data[col]] as unknown as { id: string; updatedAt: string }[]
+  const pending = new Set(state.outbox.filter(o => o.col === col).map(o => o.id))
+  for (const r of rows) {
+    const i = arr.findIndex(x => x.id === r.id)
+    const local = i >= 0 ? arr[i] : null
+    if (pending.has(r.id) && local && local.updatedAt >= r.updated_at) continue
+    if (r.deleted) { if (i >= 0) arr.splice(i, 1); continue }
+    if (local && local.updatedAt > r.updated_at) continue
+    const item = { ...(r.data ?? {}), id: r.id } as unknown as { id: string; updatedAt: string }
+    if (i >= 0) arr[i] = item; else arr.push(item)
+  }
+  state = { ...state, data: { ...state.data, [col]: arr } }; persist(); emit()
+}
+export function mergeRemotePrefs(prefs: Prefs | null, profileName: string | null, updatedAt: string) {
+  if (prefs && updatedAt > state.prefsUpdatedAt && !state.outbox.some(o => o.col === 'prefs')) state = { ...state, prefs: { ...defaultPrefs(), ...prefs }, prefsUpdatedAt: updatedAt }
+  if (profileName && state.profile && !state.outbox.some(o => o.col === 'prefs')) state = { ...state, profile: { ...state.profile, name: profileName } }
+  persist(); emit()
+}
