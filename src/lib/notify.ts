@@ -25,8 +25,8 @@ async function systemNotify(title: string, body: string, tag: string) {
   if (!s.prefs.notify.browser || !('Notification' in window) || Notification.permission !== 'granted') return
   try {
     const reg = await navigator.serviceWorker?.getRegistration()
-    if (reg) await reg.showNotification(title, { body, tag, icon: '/icon.svg', badge: '/icon.svg' })
-    else new Notification(title, { body, tag, icon: '/icon.svg' })
+    if (reg) await reg.showNotification(title, { body, tag, icon: import.meta.env.BASE_URL + 'icon.svg', badge: import.meta.env.BASE_URL + 'icon.svg' })
+    else new Notification(title, { body, tag, icon: import.meta.env.BASE_URL + 'icon.svg' })
   } catch { /* some browsers throw when not focused — the in-app notice still exists */ }
 }
 const firedKey = () => `dayflow:${getState().userId}:fired`

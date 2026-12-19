@@ -62,7 +62,7 @@ function Public({ children }: { children: JSX.Element }) {
 }
 
 export default function App() {
-  return <BrowserRouter><ToastHost><Theme />
+  return <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '') || undefined}><ToastHost><Theme />
     <Routes>
       <Route path="/login" element={<Public><LoginPage /></Public>} />
       <Route path="/signup" element={<Public><SignupPage /></Public>} />

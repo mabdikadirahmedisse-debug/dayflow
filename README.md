@@ -39,6 +39,21 @@ npm run e2e          # end-to-end browser workflows (needs `npm run preview` run
    Only the public anon key goes in the frontend — **never** the service-role key.
 4. Optional: enable Google under Authentication → Providers (free; requires a Google Cloud OAuth client).
 
+## Publishing it (free, GitHub Pages)
+
+`.github/workflows/deploy.yml` runs the unit tests, builds the app and publishes it to GitHub Pages on every
+push to `main`. The site lives at `https://<owner>.github.io/<repo>/`. To set it up:
+
+1. The repository must be **public**: GitHub Pages is free only for public repositories.
+2. Settings → Pages → Source: **GitHub Actions**.
+3. Optional, for cloud mode: Settings → Secrets and variables → Actions → **Variables**, then add
+   `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Run the workflow again. In Supabase, open
+   Authentication → URL Configuration and set the Site URL to the Pages address.
+
+The `BASE_PATH` build variable controls the sub-path, for example `BASE_PATH=/dayflow/ npm run build`.
+GitHub Pages can't rewrite URLs, so the workflow copies `index.html` to `404.html`. This makes deep links and
+page refreshes work, but GitHub returns them with HTTP status 404. That's harmless for people using the app.
+
 **Free-tier limits.** If Supabase rejects requests because a quota is reached, DAYFLOW shows a plain message,
 keeps every change on the device and retries later. DAYFLOW never upgrades or enables paid services.
 

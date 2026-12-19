@@ -19,7 +19,7 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     await p.click('[data-testid=signup-submit]'); await p.waitForURL('**/onboarding')
     ok(true, 'reached onboarding')
     await p.click('text=Continue'); await p.click('text=Build better habits'); await p.click('text=Continue'); await p.click('text=Continue')
-    await p.click('button:has-text("Work")'); await p.click('[data-testid=finish-onboarding]'); await p.waitForURL(URL + '/')
+    await p.click('button:has-text("Work")'); await p.click('[data-testid=finish-onboarding]'); await p.waitForURL(u => u.pathname.replace(/\/$/, '') === new globalThis.URL(URL).pathname.replace(/\/$/, ''))
     ok(await p.locator('text=Good').first().isVisible(), 'dashboard greeting shown')
     ok((await data(p)).projects.some(x => x.name === 'Work'), 'Work project created from onboarding')
   })

@@ -58,7 +58,7 @@ export async function signUp(email: string, password: string, name: string): Pro
   if (!validEmail(email)) return { error: 'Enter a valid email address.' }
   const pe = validatePassword(password); if (pe) return { error: pe }
   if (CLOUD && supabase) {
-    const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: location.origin } })
+    const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: location.origin + import.meta.env.BASE_URL } })
     if (error) return { error: error.message }
     return { needsVerification: !data.session }
   }
@@ -77,7 +77,7 @@ export async function signIn(email: string, password: string): Promise<{ error?:
 }
 export async function signInWithGoogle(): Promise<{ error?: string }> {
   if (!supabase) return { error: 'Google sign-in needs cloud mode (a Supabase project with the Google provider enabled).' }
-  const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin } })
+  const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + import.meta.env.BASE_URL } })
   return error ? { error: error.message } : {}
 }
 export async function signOut() {
@@ -86,7 +86,7 @@ export async function signOut() {
 }
 export async function requestPasswordReset(email: string): Promise<{ error?: string }> {
   if (!supabase) return { error: 'local' }
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: location.origin + '/reset' }); return error ? { error: error.message } : {}
+  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: location.origin + import.meta.env.BASE_URL + 'reset' }); return error ? { error: error.message } : {}
 }
 export async function changePassword(current: string, next: string): Promise<{ error?: string }> {
   const pe = validatePassword(next); if (pe) return { error: pe }
