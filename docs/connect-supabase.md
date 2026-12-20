@@ -4,8 +4,8 @@ This guide sets up the database for DAYFLOW's cloud accounts in your own Supabas
 approval-gated GitHub workflow (`.github/workflows/supabase-migrate.yml`), so you never paste SQL into
 Supabase. Nobody, including Claude, ever sees your database password.
 
-Everything here is free: Supabase's Free plan, GitHub Actions and environments on a public repository,
-and rulesets on a public repository. Nothing needs a payment card.
+Everything here is free: Supabase's Free plan, plus GitHub Actions, environments and rulesets on a
+public repository. Nothing needs a payment card (see "Is this free for this repository?" below).
 
 **Before you start**
 - Allow about 45 minutes.
@@ -41,11 +41,35 @@ shows you in Step 9.
 | `supabase/migrations/20261220000000_cloud_hardening.sql` | `eff82729f0a1b22e0825136474d08cf6a3f7a0408c15374c14dd193e918259a9` |
 | `supabase/checks/verify.sql` | `e17a58079bdbe5d8733871153a42acdbe419e14ab1b4cc8f19878c1846bba034` |
 | `.github/workflows/supabase-migrate.yml` | `ee35182a5e316cd2323be5ab94d07dfcd8fe85213723246bab8eb9b158c066c9` |
-| `.github/scripts/db-guard.sh` | `7cced80fab563ba954b8c168ed419cc0ee79690d268768f9c0ba3ab4d09331c5` |
+| `.github/scripts/db-guard.sh` | `acb8eafceaae57631bb308d178e5585863c2e2f150bcb2eb298bb3ddc1db553b` |
 
-These were reviewed at commit `afec4ebcf40b45fa34d71100c5c3d23c1ed804f0` on branch
+These are the files at commit `84cf0644b41d3a08582f87ec6315aa0f8cb30962` on branch
 `claude/cloud-auth-sync`. Later commits that only change documentation leave these four values
-unchanged.
+unchanged. (Earlier commits such as `afec4eb` have an older guard script with a different fingerprint.
+Don't start a run from them.)
+
+### Is this free for this repository?
+
+Yes. The repository is **public**, and for public repositories GitHub's documentation lists every
+feature used here as available on all current plans, including GitHub Free:
+
+| Feature | GitHub's documentation says |
+|---|---|
+| Environments, environment secrets and variables, deployment branch and tag rules | "available in public repositories for all current GitHub plans" |
+| Required reviewers, **Prevent self-review**, **Allow administrators to bypass** | Free, Pro and Team plans have them "only for public repositories", so they're available here |
+| Secrets released only after approval | "a job cannot access environment secrets until one of the required reviewers approves it" |
+| One approval per job | Reviewers "approve workflow jobs that reference the environment", so this workflow's two jobs ask twice |
+| Rulesets, including tag rulesets with Restrict creations/updates/deletions and a bypass list | "available in public repositories with GitHub Free" |
+
+Source: GitHub's official documentation source (`github/docs`, commit `92b5c4d`, 18 December 2026),
+pages *Deployments and environments*, *Managing environments* and *About rulesets*.
+
+**Keep the repository public.** If it were made private on GitHub Free, GitHub would ignore the
+environment's protection rules and secrets. The workflow would then fail when it tries to use the
+secret, so nothing would run unprotected.
+
+Not checked: your account's plan itself (Claude can't see it), and whether GitHub prompts twice in
+practice. The workflow has never run, so the approval prompts haven't been observed.
 
 ---
 
@@ -133,25 +157,50 @@ like a normal connection.
 
 1. Sign in at supabase.com and open your DAYFLOW project.
 2. Go to **Project Settings** (gear icon) → **Database** → **Reset database password**.
-   - Use a long password made of **letters and digits only**, at least 24 characters. The password
-     manager's generator is fine with symbols switched off.
-   - **Why letters and digits only:** characters like `@ : / ? # %` would break the connection string.
-     The workflow refuses strings it can't parse safely, but it's simpler to avoid them.
+   - Let your password manager (or Supabase's **Generate a password** button) create a **strong random
+     password**: at least 24 characters, with symbols allowed.
    - Save it in your password manager. Click **Reset password**.
 3. Click the **Connect** button at the top of the project page.
 4. Choose the **Session pooler** connection string. Make sure it is **not** "Direct connection" and
    **not** "Transaction pooler". It looks like:
    `postgresql://postgres.<project-ref>:[YOUR-PASSWORD]@aws-0-<region>.pooler.supabase.com:5432/postgres`
    - The host should end in `.pooler.supabase.com` and the port should be `5432`.
-5. Back on GitHub: **Settings → Environments → supabase-production → Environment secrets → Add
+5. **Encode the password for the connection string.** Inside a connection string, characters such as
+   `@ : / ? # % & + =` and spaces have special meanings. Your password has to be "percent-encoded" so
+   they are read as part of the password. For example, `@` becomes `%40` and `#` becomes `%23`.
+   Letters, digits and `- . _ ~ ! * ' ( )` stay as they are.
+
+   Do it on your own computer, never with an online encoder (that would send your password to a
+   website). Pick **one** method:
+   - **Browser, no install:**
+     1. Open a new empty tab (type `about:blank` in the address bar).
+     2. Press **F12** (Mac: **⌥⌘J** in Chrome, **⌥⌘K** in Firefox) and click **Console**.
+     3. Type `copy(encodeURIComponent(prompt('Password')))` and press Enter. Some browsers ask you to
+        type `allow pasting` first; type it and try again.
+     4. Paste your password into the box that appears and click **OK**. The encoded password is now
+        on your clipboard. If your browser says `copy` is not defined, type
+        `encodeURIComponent(prompt('Password'))` instead and copy the text it prints, without the quote
+        marks around it.
+     5. Close the tab.
+   - **Terminal, if you have Python 3:**
+     `python3 -c "import getpass,urllib.parse;print(urllib.parse.quote(getpass.getpass('Password: '),safe=''))"`.
+     It doesn't show the password while you type. Copy the line it prints, then clear the terminal.
+
+   Both methods produce a string the workflow accepts. They were tested: a password containing
+   `!@#$%^&*()-_=+[]{};:,.<>/?|~`, a space, quotes and a backslash connected correctly once encoded. If
+   your password has only letters and digits, the encoded form is identical and you can skip this.
+6. Back on GitHub: **Settings → Environments → supabase-production → Environment secrets → Add
    environment secret**.
    - **Name:** `SUPABASE_DB_URL`.
    - **Value:** paste the connection string, then replace `[YOUR-PASSWORD]` (including the square
-     brackets) with your new password. Do this inside the GitHub box, so the finished string never sits
-     in a text file.
+     brackets) with your **encoded** password from item 5 above. Do this inside the GitHub box, so the
+     finished string never sits in a text file.
+   - If you forget to encode, the check job stops at "Connection settings". It shows a message
+     pointing back to this step, and doesn't print the value or connect. Fix the secret and start a
+     new run.
    - Don't add anything after `/postgres`. A `?sslmode=…` or any other `?` part is refused on purpose.
    - Click **Add secret**.
-6. **Do not** add it under Settings → Secrets and variables → Actions → **Repository secrets**. A
+7. **Do not** add it under Settings → Secrets and variables → Actions → **Repository secrets**. A
    repository secret isn't protected by your approval. It must be an **environment** secret.
 
 **Risks.**
@@ -229,7 +278,8 @@ switch.
 2. Click **Choose a tag**, type a new name such as `db-migrate-2026-12-20`, and click **Create new tag
    on publish**.
 3. **Target:** choose the branch `claude/cloud-auth-sync`.
-   - If you want to be exact, choose **Recent commits** and pick `afec4eb` or a later docs-only commit.
+   - If you want to be exact, choose **Recent commits** and pick `84cf064` or a later docs-only commit.
+     Don't pick an older commit: its guard script fingerprint won't match the table.
    - The plan job tells you exactly which commit it used. You'll check it in Step 9.
 4. **Title:** `Database migration (not an app release)`. Tick **Set as a pre-release**.
 5. Click **Publish release**. This creates the tag, and the run starts. Pushing a tag does not deploy
@@ -366,6 +416,7 @@ is gone, and approval would be needed anyway.
 | Account isolation (RLS), anon blocked, account deletion | Behaviour checks in scenarios 1–3 and 5 |
 | Workflow rules: secret only in gated jobs, pinned action, no token on disk, verify-full, pinned fingerprints, re-checks before connecting, no script injection | `tests/workflow.test.ts` (30 tests), actionlint, shellcheck |
 | Guard script refuses unsafe connection strings and never prints them | `tests/workflow.test.ts`, with made-up strings only |
+| Percent-encoded passwords with special characters work; unencoded ones are refused | Encoded login proven against a throwaway local PostgreSQL 16 (psql `\conninfo` only, no SQL); guard tests for both encoders and each unencoded character |
 
 **Not yet verified** (needs your real project or a real run):
 
