@@ -178,10 +178,10 @@ export async function resendVerification(email: string): Promise<{ error?: strin
   startCooldown('resend:' + email); return {}
 }
 
-/** Deletes the account and every record. Cloud: calls the delete_my_account() SQL function (see supabase/migrations/). */
+/** Deletes the account and every record. Cloud: calls the dayflow_delete_account() SQL function (see supabase/migrations/). */
 export async function deleteAccount(): Promise<{ error?: string }> {
   const id = getState().userId; if (!id) return { error: 'Not signed in.' }
-  if (supabase) { const { error } = await supabase.rpc('delete_my_account'); if (error) return { error: error.message } }
+  if (supabase) { const { error } = await supabase.rpc('dayflow_delete_account'); if (error) return { error: error.message } }
   else saveAccounts(accounts().filter(a => a.id !== id))
   stopSync(); unloadUser(); wipeUserData(id); kv.remove(SES)
   if (supabase) await supabase.auth.signOut({ scope: 'local' })

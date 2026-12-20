@@ -25,27 +25,94 @@
 --              authenticated gets select, insert, update (no delete: the app uses tombstones).
 --              service_role and postgres (dashboard, backups) are not changed.
 --   Realtime   Adds the DAYFLOW tables to the supabase_realtime publication (if it lists tables).
---   Functions  Creates/replaces public.dayflow_guard_preferences, public.dayflow_guard_row,
---              public.touch_synced_at (kept for v1 compatibility) and public.delete_my_account
---              (callable by signed-in users only; deletes only the caller's rows and account).
---   Removed    Old v1 triggers <table>_touch, and the v1 view public.profiles — only if it is
---              DAYFLOW's own broken view; any other "profiles" table or view is left alone.
+--   Functions  Creates or updates exactly three functions, all named dayflow_*:
+--              public.dayflow_guard_preferences(), public.dayflow_guard_row() and
+--              public.dayflow_delete_account() (signed-in users only; deletes only the caller's rows
+--              and account). Each is marked with a DAYFLOW comment. A function with one of these
+--              names that DAYFLOW did not create makes the migration stop. No other function is
+--              created, replaced or removed (v1's public.touch_synced_at and public.delete_my_account,
+--              if present, are left as they are).
+--   Removed    Old v1 triggers <table>_touch, and the view public.profiles only if it is exactly the
+--              view DAYFLOW v1 created (same definition, columns, dependencies and options) and
+--              nothing depends on it. Any other "profiles" table or view is left alone.
 --
--- Safety: it first checks every existing DAYFLOW-named table. If one has an incompatible shape, is
--- not a table, or lacks a data column (so it may belong to another app), it stops with a clear
--- message before changing anything. Everything runs in one transaction: it applies completely or
--- not at all. Running it again changes nothing further.
+-- Safety: before changing anything it checks that this is a Supabase project (auth.users, auth.uid())
+-- and that every existing DAYFLOW-named object is a compatible DAYFLOW table: right kind, column
+-- types, primary key, a data column, no extra required columns, no triggers from other apps, not a
+-- partition, not owned by another role, no clashing type, and no foreign dayflow_* function. Any
+-- problem stops it with a clear message. Everything runs in one transaction, with a 10-second lock
+-- wait limit and a 5-minute statement limit: it applies completely or not at all. Running it again
+-- changes nothing further.
 
 begin;
+-- Give up instead of queueing behind app traffic; a timeout rolls everything back.
+set local lock_timeout = '10s';
+set local statement_timeout = '5min';
 
 -- ---------------------------------------------------------------- compatibility check (changes nothing)
 -- If a DAYFLOW table already exists with a shape this migration can't safely upgrade, stop here.
 -- The whole migration runs in one transaction, so stopping means nothing at all was changed.
 do $$
 declare
-  t text; col record; problems text[] := '{}';
+  t text; f text; fn regprocedure; col record; problems text[] := '{}';
+  dayflow constant text[] := array['preferences',
+    'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
+    'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
+    'budgets','savings_goals','goals','notifications','activity_log'];
+  known_cols constant text[] := array['id','user_id','data','deleted','updated_at','synced_at','display_name','prefs'];
   expected_types constant jsonb := '{"id":"uuid","user_id":"uuid","data":"jsonb","deleted":"boolean","updated_at":"timestamp with time zone","synced_at":"timestamp with time zone"}';
 begin
+  -- Supabase pieces DAYFLOW depends on.
+  if to_regclass('auth.users') is null or to_regprocedure('auth.uid()') is null then
+    problems := problems || 'auth.users or auth.uid() is missing, so this is not a Supabase project database'::text;
+  end if;
+  -- The three dayflow_* functions may be replaced only if DAYFLOW created them: marked with the DAYFLOW
+  -- comment, or (an unmarked guard from an earlier version of this migration) used only by DAYFLOW
+  -- guard triggers on DAYFLOW tables.
+  foreach f in array array['dayflow_guard_preferences()', 'dayflow_guard_row()', 'dayflow_delete_account()'] loop
+    fn := to_regprocedure('public.' || f);
+    continue when fn is null;
+    continue when coalesce(obj_description(fn, 'pg_proc'), '') like 'DAYFLOW-managed%';
+    continue when f <> 'dayflow_delete_account()'
+      and exists (select 1 from pg_trigger g where g.tgfoid = fn)
+      and not exists (
+        select 1 from pg_trigger g join pg_class c on c.oid = g.tgrelid
+        where g.tgfoid = fn and not (c.relnamespace = 'public'::regnamespace and c.relname = any(dayflow) and g.tgname = c.relname || '_guard'));
+    problems := problems || format('function public.%s exists but was not created by DAYFLOW', f);
+  end loop;
+  foreach t in array dayflow loop
+    -- A type with a DAYFLOW table name that isn't that table's own row type would block CREATE TABLE.
+    if exists (select 1 from pg_type y where y.typnamespace = 'public'::regnamespace and y.typname = t
+               and (y.typrelid = 0 or y.typrelid is distinct from to_regclass('public.' || t))) then
+      problems := problems || format('a type named public.%s already exists', t);
+    end if;
+    continue when to_regclass('public.' || t) is null;
+    if (select c.relkind from pg_class c where c.oid = ('public.' || t)::regclass) in ('r', 'p') then
+      if (select c.relispartition from pg_class c where c.oid = ('public.' || t)::regclass)
+         or exists (select 1 from pg_inherits i where i.inhrelid = ('public.' || t)::regclass or i.inhparent = ('public.' || t)::regclass) then
+        problems := problems || format('public.%s is part of a partitioned or inherited table set', t);
+      end if;
+      if not pg_has_role(current_user, (select c.relowner from pg_class c where c.oid = ('public.' || t)::regclass), 'MEMBER') then
+        problems := problems || format('public.%s is owned by another role (%s)', t,
+          (select pg_get_userbyid(c.relowner) from pg_class c where c.oid = ('public.' || t)::regclass));
+      end if;
+      if exists (select 1 from pg_trigger g where g.tgrelid = ('public.' || t)::regclass and not g.tgisinternal
+                 and g.tgname not in (t || '_guard', t || '_touch')) then
+        problems := problems || format('public.%s has triggers DAYFLOW did not create (%s)', t,
+          (select string_agg(g.tgname, ', ') from pg_trigger g where g.tgrelid = ('public.' || t)::regclass and not g.tgisinternal
+             and g.tgname not in (t || '_guard', t || '_touch')));
+      end if;
+      if exists (select 1 from information_schema.columns ic where ic.table_schema = 'public' and ic.table_name = t
+                 and ic.is_nullable = 'NO' and ic.column_default is null and ic.is_identity = 'NO' and ic.is_generated = 'NEVER'
+                 and not ic.column_name = any(known_cols)) then
+        problems := problems || format('public.%s has required columns DAYFLOW does not fill (%s)', t,
+          (select string_agg(ic.column_name, ', ') from information_schema.columns ic where ic.table_schema = 'public' and ic.table_name = t
+             and ic.is_nullable = 'NO' and ic.column_default is null and ic.is_identity = 'NO' and ic.is_generated = 'NEVER'
+             and not ic.column_name = any(known_cols)));
+      end if;
+    end if;
+  end loop;
+
   foreach t in array array[
     'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
     'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
@@ -77,9 +144,26 @@ begin
       problems := problems || format('public.%s.id is not unique (needs a primary key)', t);
     end if;
   end loop;
-  if to_regclass('public.preferences') is not null and not exists (
-       select 1 from information_schema.columns where table_schema = 'public' and table_name = 'preferences' and column_name = 'user_id' and data_type = 'uuid') then
-    problems := problems || 'public.preferences has no uuid user_id column'::text;
+  if to_regclass('public.preferences') is not null then
+    if (select c.relkind from pg_class c where c.oid = 'public.preferences'::regclass) not in ('r', 'p') then
+      problems := problems || 'public.preferences exists but is not a table'::text;
+    else
+      if not exists (
+           select 1 from information_schema.columns where table_schema = 'public' and table_name = 'preferences' and column_name = 'user_id' and data_type = 'uuid') then
+        problems := problems || 'public.preferences has no uuid user_id column'::text;
+      elsif not exists (
+           select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+           where i.indrelid = 'public.preferences'::regclass and i.indisunique and i.indnatts = 1 and a.attname = 'user_id') then
+        problems := problems || 'public.preferences.user_id is not unique (needs a primary key)'::text;
+      end if;
+      for col in select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = 'preferences'
+                 and column_name in ('display_name', 'prefs', 'updated_at') loop
+        if col.data_type <> (('{"display_name":"text","prefs":"jsonb","updated_at":"timestamp with time zone"}'::jsonb) ->> col.column_name) then
+          problems := problems || format('public.preferences.%s is %s (expected %s)', col.column_name, col.data_type,
+            ('{"display_name":"text","prefs":"jsonb","updated_at":"timestamp with time zone"}'::jsonb) ->> col.column_name);
+        end if;
+      end loop;
+    end if;
   end if;
   if array_length(problems, 1) > 0 then
     raise exception 'DAYFLOW migration stopped before changing anything: %', array_to_string(problems, '; ')
@@ -120,6 +204,8 @@ begin
   return new;
 end $$;
 
+comment on function public.dayflow_guard_preferences() is 'DAYFLOW-managed function (migration 20261220000000). Safe for DAYFLOW to replace.';
+
 drop trigger if exists preferences_guard on public.preferences;
 create trigger preferences_guard before insert or update on public.preferences
   for each row execute function public.dayflow_guard_preferences();
@@ -143,17 +229,13 @@ revoke all on table public.preferences from public, anon, authenticated;
 grant select, insert, update on table public.preferences to authenticated;
 
 do $$ begin
-  if not exists (select 1 from pg_constraint where conname = 'preferences_prefs_size') then
+  if not exists (select 1 from pg_constraint where conname = 'preferences_prefs_size' and conrelid = 'public.preferences'::regclass) then
     alter table public.preferences add constraint preferences_prefs_size
       check (octet_length(prefs::text) <= 65536) not valid;
   end if;
 end $$;
 
 -- ---------------------------------------------------------------- collection tables
--- Kept for databases that ran schema.sql v1; no trigger uses it after this migration.
-create or replace function public.touch_synced_at() returns trigger
-language plpgsql set search_path = '' as $$
-begin new.synced_at := clock_timestamp(); return new; end $$;
 
 create or replace function public.dayflow_guard_row() returns trigger
 language plpgsql set search_path = '' as $$
@@ -180,6 +262,7 @@ begin
   new.synced_at := clock_timestamp();
   return new;
 end $$;
+comment on function public.dayflow_guard_row() is 'DAYFLOW-managed function (migration 20261220000000). Safe for DAYFLOW to replace.';
 
 do $$
 declare t text; pol text;
@@ -228,7 +311,7 @@ begin
       grant select, insert, update on table public.%1$I to authenticated;
     $f$, t);
 
-    if not exists (select 1 from pg_constraint where conname = t || '_data_size') then
+    if not exists (select 1 from pg_constraint where conname = t || '_data_size' and conrelid = ('public.' || t)::regclass) then
       execute format('alter table public.%I add constraint %I check (data is null or octet_length(data::text) <= 262144) not valid', t, t || '_data_size');
     end if;
 
@@ -244,18 +327,36 @@ create index if not exists tasks_project on public.tasks ((data->>'projectId'));
 
 -- ---------------------------------------------------------------- unused, broken view
 -- schema.sql v1 created a view public.profiles joining auth.users, which signed-in users may not read,
--- so every query to it failed. Drop it only if it is exactly that view: a "profiles" table or view
--- belonging to anything else is left untouched.
-do $$ begin
-  if exists (select 1 from pg_views where schemaname = 'public' and viewname = 'profiles'
-             and definition ilike '%preferences%' and definition ilike '%auth.users%' and definition ilike '%display_name%') then
-    drop view public.profiles;
-  end if;
+-- so every query to it failed. It is dropped only if ALL of these hold, so an unrelated view is never
+-- dropped (if any check fails the view is simply left in place):
+--   * it is a view whose definition, with whitespace removed, is exactly v1's;
+--   * its columns are exactly id, display_name, email, created_at;
+--   * it depends on exactly public.preferences and auth.users;
+--   * it has v1's option security_invoker=true and no other options;
+--   * no other view, rule or function depends on it.
+do $$
+declare v oid := to_regclass('public.profiles');
+begin
+  if v is null or (select relkind from pg_class where oid = v) <> 'v' then return; end if;
+  if lower(regexp_replace(replace(pg_get_viewdef(v), 'public.', ''), '\s+', '', 'g'))
+       <> 'selectp.user_idasid,p.display_name,u.email,u.created_atfrom(preferencespjoinauth.usersuon((u.id=p.user_id)));' then return; end if;
+  if (select array_agg(attname::text order by attnum) from pg_attribute where attrelid = v and attnum > 0 and not attisdropped)
+       is distinct from array['id','display_name','email','created_at'] then return; end if;
+  if (select array_agg(distinct d.refobjid::regclass::text order by d.refobjid::regclass::text)
+        from pg_rewrite r join pg_depend d on d.classid = 'pg_rewrite'::regclass and d.objid = r.oid
+        where r.ev_class = v and d.refclassid = 'pg_class'::regclass and d.refobjid <> v)
+       is distinct from array['auth.users','preferences'] then return; end if;
+  if (select reloptions from pg_class where oid = v) is distinct from array['security_invoker=true'] then return; end if;
+  if exists (select 1 from pg_depend d where d.refclassid = 'pg_class'::regclass and d.refobjid = v
+             and not (d.classid = 'pg_rewrite'::regclass and d.objid in (select oid from pg_rewrite where ev_class = v))
+             and d.deptype <> 'i') then return; end if;
+  execute 'drop view public.profiles';
 end $$;
 
 -- ---------------------------------------------------------------- account deletion
 -- Removes the caller's rows and auth user. Nobody can delete anyone else's account.
-create or replace function public.delete_my_account() returns void
+-- (v1's public.delete_my_account, if present, is not touched: it only ever deletes the caller.)
+create or replace function public.dayflow_delete_account() returns void
 language plpgsql security definer set search_path = '' as $$
 declare me uuid := auth.uid(); t text;
 begin
@@ -273,7 +374,8 @@ begin
   end loop;
   delete from auth.users where id = me;
 end $$;
-revoke all on function public.delete_my_account() from public, anon;
-grant execute on function public.delete_my_account() to authenticated;
+comment on function public.dayflow_delete_account() is 'DAYFLOW-managed function (migration 20261220000000). Safe for DAYFLOW to replace.';
+revoke all on function public.dayflow_delete_account() from public, anon;
+grant execute on function public.dayflow_delete_account() to authenticated;
 
 commit;

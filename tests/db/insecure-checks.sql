@@ -23,7 +23,7 @@ select t.eq((select count(*) from public.preferences), 0::bigint, 'B cannot see 
 
 -- Account deletion works even though these tables have no ON DELETE CASCADE.
 select t.login(:A);
-select public.delete_my_account();
+select public.dayflow_delete_account();
 reset role;
 select t.eq((select count(*) from auth.users where id = :A), 0::bigint, 'A''s account deleted despite the restricting foreign keys');
 select t.eq((select count(*) from public.tasks where user_id = :A) + (select count(*) from public.notes where user_id = :A) + (select count(*) from public.preferences where user_id = :A), 0::bigint, 'and none of A''s rows are left behind');

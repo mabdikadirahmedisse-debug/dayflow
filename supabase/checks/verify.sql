@@ -5,6 +5,13 @@
 -- itself would refuse any write.
 
 begin transaction read only;
+set local statement_timeout = '60s';
+-- Refuse to continue unless the server really treats this transaction as read-only.
+do $$ begin
+  if current_setting('transaction_read_only') <> 'on' then
+    raise exception 'verify.sql stopped: the transaction is not read-only';
+  end if;
+end $$;
 
 -- 1. One line per DAYFLOW table.
 with expected(t) as (
@@ -41,7 +48,9 @@ select
        'finance_transactions','budgets','savings_goals','goals','notifications','activity_log')
      and relkind not in ('r', 'p')) as dayflow_names_used_by_non_tables,
   (select relkind::text from pg_class where oid = to_regclass('public.profiles')) as profiles_kind,
-  exists (select 1 from pg_proc where proname = 'delete_my_account' and pronamespace = 'public'::regnamespace) as delete_my_account_exists,
+  (select string_agg(p.oid::regprocedure::text || case when coalesce(obj_description(p.oid, 'pg_proc'), '') like 'DAYFLOW-managed%'
+            then ' [DAYFLOW]' else ' [NOT DAYFLOW]' end, ', ' order by p.proname)
+     from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname like 'dayflow\_%') as dayflow_functions,
   has_table_privilege(current_user, 'auth.users', 'delete') as current_role_can_delete_auth_users,
   (select puballtables from pg_publication where pubname = 'supabase_realtime') as realtime_for_all_tables,
   (select count(*) from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public') as realtime_public_tables,
@@ -53,7 +62,8 @@ rollback;
 -- Expected after the migration, for every table: exists, rls_enabled, has_dayflow_columns and
 -- hardening_applied = true; open_policies = 0; anon_can_select and authenticated_can_delete = false;
 -- policies "own rows select/insert/update [authenticated]" ("own preferences …" for preferences);
--- one trigger named <table>_guard. Project row: dayflow_names_used_by_non_tables empty,
--- delete_my_account_exists = true.
+-- one trigger named <table>_guard. Project row: dayflow_names_used_by_non_tables empty;
+-- dayflow_functions lists dayflow_delete_account(), dayflow_guard_preferences() and dayflow_guard_row(),
+-- each marked [DAYFLOW]. Before the migration, a function marked [NOT DAYFLOW] means it will stop.
 -- Before the migration: a table with has_dayflow_columns = false, or any name listed in
 -- dayflow_names_used_by_non_tables, means the migration will stop (and change nothing).

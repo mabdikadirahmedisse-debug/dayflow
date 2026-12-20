@@ -14,7 +14,7 @@ select t.eq((select count(*) from pg_trigger where tgname like '%\_touch'), 0::b
 select t.eq((select count(*) from pg_publication_tables where pubname = 'supabase_realtime'), 19::bigint, 'all 19 collections in the realtime publication');
 select t.ok(not has_table_privilege('anon', 'public.tasks', 'select'), 'anon has no select grant');
 select t.ok(not has_table_privilege('authenticated', 'public.tasks', 'delete'), 'authenticated has no hard-delete grant');
-select t.ok(not has_function_privilege('anon', 'public.delete_my_account()', 'execute'), 'anon cannot call delete_my_account');
+select t.ok(not has_function_privilege('anon', 'public.dayflow_delete_account()', 'execute'), 'anon cannot call dayflow_delete_account');
 select t.ok((select 'search_path=""' = any(proconfig) from pg_proc where proname = 'dayflow_guard_row'), 'guard function has fixed search_path');
 
 -- ---------------------------------------------------------------- anonymous visitors
@@ -22,7 +22,7 @@ set role anon;
 select t.login(null);
 select t.throws('select * from public.tasks', 'anon cannot read tasks');
 select t.throws($$insert into public.tasks (id, user_id, data) values (gen_random_uuid(), 'aaaaaaaa-0000-0000-0000-000000000001', '{}')$$, 'anon cannot write tasks');
-select t.throws('select public.delete_my_account()', 'anon cannot delete accounts');
+select t.throws('select public.dayflow_delete_account()', 'anon cannot delete accounts');
 reset role;
 
 -- ---------------------------------------------------------------- user A writes
@@ -104,8 +104,8 @@ select t.ok(true, 'B can write its own rows');
 
 -- ---------------------------------------------------------------- account deletion
 select t.login(:A);
-select public.delete_my_account();
+select public.dayflow_delete_account();
 reset role;
-select t.eq((select count(*) from auth.users where id = :A), 0::bigint, 'delete_my_account removes the caller');
+select t.eq((select count(*) from auth.users where id = :A), 0::bigint, 'dayflow_delete_account removes the caller');
 select t.eq((select count(*) from public.tasks where user_id = :A) + (select count(*) from public.notes where user_id = :A) + (select count(*) from public.activity_log where user_id = :A) + (select count(*) from public.preferences where user_id = :A), 0::bigint, 'and every row they owned');
 select t.ok((select count(*) from auth.users where id = :B) = 1 and (select count(*) from public.tasks where user_id = :B) >= 1, 'other users are untouched');

@@ -99,4 +99,119 @@ rls=$("${PSQL[@]}" -d otherapp -At -c "select relrowsecurity from pg_class where
 
 echo "• Scenario 10: verify.sql is read-only (runs inside a read-only session on a migrated database)"
 "${PSQL[@]}" -d upgrade -c "set default_transaction_read_only = on" -f "$TMP/verify.sql" >/dev/null && echo "ok - verify.sql runs with the server refusing all writes" || { echo "FAIL: verify.sql"; exit 1; }
+# Snapshot of everything the migration could touch in public: relations, policies, functions (with
+# bodies and comments), triggers and types.
+snapshot() {
+  "${PSQL[@]}" -d "$1" -At -c "select md5(concat_ws('|',
+    (select string_agg(relname::text||relkind::text||relrowsecurity::text, ',' order by relname) from pg_class where relnamespace='public'::regnamespace),
+    (select string_agg(tablename::text||policyname::text, ',' order by tablename, policyname) from pg_policies),
+    (select string_agg(p.oid::regprocedure::text||md5(p.prosrc)||coalesce(obj_description(p.oid,'pg_proc'),''), ',' order by 1) from pg_proc p where pronamespace='public'::regnamespace),
+    (select string_agg(tgname::text, ',' order by tgname) from pg_trigger where not tgisinternal),
+    (select string_agg(typname::text, ',' order by typname) from pg_type where typnamespace='public'::regnamespace)))"
+}
+# expect_stop <expected message> <setup SQL…>: the migration must refuse and leave the database identical.
+n=0
+expect_stop() {
+  local msg=$1; shift; n=$((n+1)); local db="stop$n"
+  "${PSQL[@]}" -d postgres -c "create database $db" >/dev/null
+  run "$db" "$S" "$H"
+  for sql in "$@"; do "${PSQL[@]}" -d "$db" -c "$sql" >/dev/null; done
+  local before; before=$(snapshot "$db")
+  if out=$("${PSQL[@]}" -d "$db" -f "$M" 2>&1); then echo "FAIL: migration ran but should have stopped ($msg)"; exit 1; fi
+  echo "$out" | grep -qF "$msg" || { echo "FAIL: expected \"$msg\", got: $out"; exit 1; }
+  [ "$(snapshot "$db")" = "$before" ] || { echo "FAIL: database changed although the migration stopped ($msg)"; exit 1; }
+  echo "ok - stops and changes nothing: $msg"
+}
+OTHER_FN="as \$\$ begin return new; end \$\$"
+
+echo "• Scenario 11: functions belonging to other apps are never replaced"
+expect_stop "function public.dayflow_guard_row() exists but was not created by DAYFLOW" \
+  "create function public.dayflow_guard_row() returns trigger language plpgsql $OTHER_FN"
+expect_stop "function public.dayflow_delete_account() exists but was not created by DAYFLOW" \
+  "create function public.dayflow_delete_account() returns void language sql as 'select 1'"
+expect_stop "function public.dayflow_guard_preferences() exists but was not created by DAYFLOW" \
+  "create table public.audit (id int)" \
+  "create function public.dayflow_guard_preferences() returns trigger language plpgsql $OTHER_FN" \
+  "create trigger audit_guard before insert on public.audit for each row execute function public.dayflow_guard_preferences()"
+"${PSQL[@]}" -d postgres -c 'create database otherfns' >/dev/null
+run otherfns "$S" "$H"
+"${PSQL[@]}" -d otherfns -c "create function public.delete_my_account() returns text language sql as \$\$ select 'other app' \$\$" \
+  -c "create function public.touch_synced_at() returns text language sql as \$\$ select 'other app' \$\$" >/dev/null
+fns() { "${PSQL[@]}" -d otherfns -At -c "select string_agg(md5(prosrc), ',' order by proname) from pg_proc where proname in ('delete_my_account','touch_synced_at')"; }
+before=$(fns); run otherfns "$M" "$M"
+[ "$(fns)" = "$before" ] && echo "ok - another app's delete_my_account() and touch_synced_at() are untouched" || { echo "FAIL: foreign functions changed"; exit 1; }
+"${PSQL[@]}" -d otherfns -At -c "select count(*) from pg_proc where pronamespace='public'::regnamespace and proname like 'dayflow\_%' and obj_description(oid,'pg_proc') like 'DAYFLOW-managed%'" | grep -qx 3 \
+  && echo "ok - exactly three dayflow_* functions, all marked as DAYFLOW's" || { echo "FAIL: dayflow functions"; exit 1; }
+"${PSQL[@]}" -d otherfns -c "comment on function public.dayflow_guard_row() is null" -c "comment on function public.dayflow_guard_preferences() is null" >/dev/null
+run otherfns "$M"
+echo "ok - unmarked guard functions used only by DAYFLOW's own triggers (earlier version) are recognised"
+
+echo "• Scenario 12: only the exact v1 profiles view is dropped"
+V1='select p.user_id as id, p.display_name, u.email, u.created_at from public.preferences p join auth.users u on u.id = p.user_id'
+keep_view() { # <label> <SQL…>
+  n=$((n+1)); local db="view$n"
+  "${PSQL[@]}" -d postgres -c "create database $db" >/dev/null
+  run "$db" "$S" "$H"
+  "${PSQL[@]}" -d "$db" -c "create table public.preferences (user_id uuid primary key references auth.users(id), display_name text not null default '', prefs jsonb not null default '{}', updated_at timestamptz not null default now())" >/dev/null
+  for sql in "${@:2}"; do "${PSQL[@]}" -d "$db" -c "$sql" >/dev/null; done
+  run "$db" "$M"
+  "${PSQL[@]}" -d "$db" -At -c "select count(*) from pg_views where schemaname='public' and viewname='profiles'" | grep -qx 1 \
+    && echo "ok - kept: $1" || { echo "FAIL: dropped: $1"; exit 1; }
+}
+keep_view "same query without v1's security_invoker option" "create view public.profiles as $V1"
+keep_view "v1 query plus one extra column" "create view public.profiles with (security_invoker = true) as select p.user_id as id, p.display_name, u.email, u.created_at, p.prefs from public.preferences p join auth.users u on u.id = p.user_id"
+keep_view "another app's view that mentions preferences, auth.users and display_name" "create view public.profiles with (security_invoker = true) as select u.id, p.display_name, u.email, u.created_at from auth.users u left join public.preferences p on p.user_id = u.id"
+keep_view "the exact v1 view when another view depends on it" "create view public.profiles with (security_invoker = true) as $V1" "create view public.profile_names as select display_name from public.profiles"
+
+echo "• Scenario 13: DAYFLOW names that clash with incompatible objects → stop, change nothing"
+expect_stop "auth.users or auth.uid() is missing" "drop function auth.uid()"
+expect_stop "public.preferences.prefs is text (expected jsonb)" \
+  "create table public.preferences (user_id uuid primary key, display_name text, prefs text, updated_at timestamptz)"
+expect_stop "public.preferences.user_id is not unique" \
+  "create table public.preferences (user_id uuid, display_name text, prefs jsonb, updated_at timestamptz)"
+expect_stop "public.tasks has required columns DAYFLOW does not fill (tenant_id)" \
+  "create table public.tasks (id uuid primary key, user_id uuid, data jsonb, tenant_id int not null)"
+expect_stop "public.notes has triggers DAYFLOW did not create (audit_notes)" \
+  "create table public.notes (id uuid primary key, user_id uuid, data jsonb)" \
+  "create function public.audit_fn() returns trigger language plpgsql $OTHER_FN" \
+  "create trigger audit_notes before insert on public.notes for each row execute function public.audit_fn()"
+expect_stop "a type named public.habits already exists" "create type public.habits as enum ('x')"
+expect_stop "public.events is part of a partitioned or inherited table set" \
+  "create table public.base (id uuid primary key, user_id uuid, data jsonb)" \
+  "create table public.events () inherits (public.base)" "alter table public.events add primary key (id)"
+# Ownership: run as a non-superuser that does not own an existing DAYFLOW table.
+"${PSQL[@]}" -d postgres -c 'create database owned' >/dev/null
+run owned "$S" "$H"
+"${PSQL[@]}" -d postgres -c "do \$\$ begin if not exists (select 1 from pg_roles where rolname='other_app') then create role other_app; end if;
+  if not exists (select 1 from pg_roles where rolname='migrator') then create role migrator login; end if; end \$\$" >/dev/null
+"${PSQL[@]}" -d owned -c "create table public.goals (id uuid primary key, user_id uuid, data jsonb)" -c "alter table public.goals owner to other_app" \
+  -c "grant create, usage on schema public to migrator" -c "grant usage on schema auth to migrator" \
+  -c "grant select, references on auth.users to migrator" -c "grant execute on function auth.uid() to migrator" >/dev/null
+before=$(snapshot owned)
+if out=$("${AS[@]}" "$BIN/psql" -h "$TMP" -p "$PORT" -U migrator -d owned -v ON_ERROR_STOP=1 -q -X -f "$M" 2>&1); then echo "FAIL: ran over another role's table"; exit 1; fi
+echo "$out" | grep -qF "public.goals is owned by another role (other_app)" && [ "$(snapshot owned)" = "$before" ] \
+  && echo "ok - stops and changes nothing: public.goals is owned by another role" || { echo "FAIL: ownership check: $out"; exit 1; }
+
+echo "• Scenario 14: a lock held by the app → the migration gives up after 10 s and changes nothing"
+"${PSQL[@]}" -d postgres -c 'create database locked' >/dev/null
+run locked "$S" "$H" "$TMP/schema-v1.sql"
+before=$(snapshot locked)
+"${PSQL[@]}" -d locked -c "begin; lock table public.tasks in access share mode; select pg_sleep(40); commit;" >/dev/null 2>&1 &
+holder=$!; sleep 1; start=$(date +%s)
+if out=$("${PSQL[@]}" -d locked -f "$M" 2>&1); then kill $holder; echo "FAIL: migration did not wait for the lock"; exit 1; fi
+took=$(( $(date +%s) - start )); kill $holder 2>/dev/null || true; wait $holder 2>/dev/null || true
+"${PSQL[@]}" -d postgres -c "select pg_terminate_backend(pid) from pg_stat_activity where datname='locked' and pid <> pg_backend_pid()" >/dev/null
+echo "$out" | grep -q "lock timeout" && [ "$took" -lt 30 ] && [ "$(snapshot locked)" = "$before" ] \
+  && echo "ok - gave up after ${took}s with a lock timeout; nothing changed" || { echo "FAIL: lock handling (${took}s): $out"; exit 1; }
+
+echo "• Scenario 15: verify.sql is genuinely read-only"
+xid() { "${PSQL[@]}" -d upgrade -At -c "select pg_snapshot_xmax(pg_current_snapshot())"; }
+a=$(xid); "${PSQL[@]}" -d upgrade -f "$TMP/verify.sql" >/dev/null; b=$(xid)
+[ "$a" = "$b" ] && echo "ok - running verify.sql used no transaction id, so it wrote nothing" || { echo "FAIL: verify.sql consumed a transaction id ($a → $b)"; exit 1; }
+sed 's/^begin transaction read only;/begin;/' "$TMP/verify.sql" > "$TMP/verify-rw.sql"
+if out=$("${PSQL[@]}" -d upgrade -f "$TMP/verify-rw.sql" 2>&1); then echo "FAIL: verify.sql ran outside a read-only transaction"; exit 1; fi
+echo "$out" | grep -q "verify.sql stopped: the transaction is not read-only" && echo "ok - verify.sql refuses to run if its transaction is not read-only" || { echo "FAIL: $out"; exit 1; }
+out=$("${PSQL[@]}" -d upgrade -At -c "begin transaction read only; create table public.x (i int);" 2>&1 || true)
+echo "$out" | grep -q "read-only transaction" \
+  && echo "ok - the server refuses writes inside such a transaction" || { echo "FAIL: read-only not enforced"; exit 1; }
 echo "✓ database tests passed"

@@ -80,7 +80,7 @@ This update overrides anything below that disagrees with it.
     permissive policy, such as a dashboard "read access for all users" template, would have exposed everyone's
     rows on an existing project. It also revokes PUBLIC grants and handles a FOR ALL TABLES realtime publication.
   - **Migration preflight:** it stops cleanly if a DAYFLOW table name is used by a view.
-  - **Account deletion:** `delete_my_account` deletes rows explicitly, so it works even without
+  - **Account deletion:** `dayflow_delete_account` deletes rows explicitly, so it works even without
     ON DELETE CASCADE.
   - **Database tests:** scenarios 5–7 in `tests/db/run.sh`.
   - **XSS fix:** the note HTML sanitizer let nested `<img onerror>` through, for example via a malicious
@@ -95,7 +95,7 @@ This update overrides anything below that disagrees with it.
     - focus is kept when the bulk bar closes
     - each row only re-renders when its own selection changes
 - **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
-  Google, realtime, `delete_my_account` permissions on Supabase, real network sync).
+  Google, realtime, `dayflow_delete_account` permissions on Supabase, real network sync).
 
 ---
 
@@ -492,14 +492,14 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
   - Each table has `id uuid` primary key, `user_id` (default `auth.uid()`), `data jsonb`, `deleted`, `updated_at`, and `synced_at` (set by a trigger).
   - **RLS** is enabled on every table with an "own rows" policy (`user_id = auth.uid()`).
   - The tables are added to the `supabase_realtime` publication.
-  - `delete_my_account()` is a `SECURITY DEFINER` function, so users can delete their own account.
+  - `dayflow_delete_account()` is a `SECURITY DEFINER` function, so users can delete their own account.
   - Design note: subtasks and task–label links are stored inside the task JSON (`parentId`, `labelIds`) rather than in separate relationship tables.
 - Client and sync code: `src/lib/supabase.ts`, `src/lib/auth.ts`, `src/lib/sync.ts`.
 
 **Remaining, in order:**
 
 1. The owner creates a free Supabase project at https://supabase.com: Free plan, no card. **The database password stays with the owner. Never paste it into chat or code.**
-2. Apply `supabase/migrations/20261220000000_cloud_hardening.sql`: preferably with the approval-gated workflow `.github/workflows/supabase-migrate.yml` (the owner adds the `SUPABASE_DB_URL` secret to a `supabase-production` environment with themselves as required reviewer, sets the variable `DAYFLOW_DB_AUTOMATION=on`, pushes a `db-migrate-*` tag, then approves the read-only check and the apply), or in the Supabase **SQL Editor**.
+2. Apply `supabase/migrations/20261220000000_cloud_hardening.sql`: preferably with the approval-gated workflow `.github/workflows/supabase-migrate.yml` (settings in "Database migration workflow" below), or in the Supabase **SQL Editor**.
 3. Get the **Project URL** and the **anon public key** from Project Settings → API. Never use the **service_role** key anywhere in this project.
 4. In GitHub, open Settings → Secrets and variables → Actions → **Variables** tab, and add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Re-run the deploy workflow.
 5. In Supabase, open Authentication → URL Configuration:
@@ -583,3 +583,53 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
     - translations
     - an Android APK (TWA)
     - bumping the GitHub Actions versions
+
+## Database migration workflow (approval-gated; off until the owner turns it on)
+
+`.github/workflows/supabase-migrate.yml` applies the migration without pasting SQL. Nothing in it runs until
+the owner makes these settings. Claude never sees or handles the password.
+
+**Jobs.** Every job checks out the run's exact commit.
+1. **plan:** no secret, no approval, no database access.
+   - Refuses commits that are not on `claude/cloud-auth-sync` or `main`.
+   - Refuses SQL files whose SHA-256 differs from the fingerprints pinned in the workflow.
+   - Rehearses the migration on a throwaway local PostgreSQL.
+   - Writes the commit, the fingerprints and the full migration to the run summary.
+2. **check (approval 1):** the secret is released only after approval.
+   - `.github/scripts/db-guard.sh` re-checks the commit and fingerprints, and refuses connection strings with options, more than one host, or a non-Supabase host.
+   - The connection uses `sslmode=verify-full`.
+   - Runs `verify.sql`, which refuses to run outside a read-only transaction.
+3. **apply (approval 2):** the same re-checks, then the migration as one transaction, then `verify.sql` again.
+   - The migration sets a 10 s lock limit and a 5 min statement limit itself.
+   - Any error or timeout rolls everything back.
+
+**Settings (owner only).**
+- **Environments → New environment `supabase-production`:**
+  - Required reviewers: the owner.
+  - Prevent self-review: off (otherwise a sole owner can't approve).
+  - Allow administrators to bypass: off.
+  - Deployment branches and tags: Selected → tag rule `db-migrate-*` only.
+  - Environment secret `SUPABASE_DB_URL`: the Session pooler string from Supabase → Connect, without any `?options`. Never a repository secret.
+  - Optional environment variable `SUPABASE_SSL_ROOT_CERT`: Supabase's public CA certificate (PEM) from Database settings → SSL. Without it, the runner's system CA list is used.
+- **Rules → Rulesets → New tag ruleset:**
+  - Target `db-migrate-*`.
+  - Restrict creations, updates and deletions.
+  - Bypass: Repository admin.
+- **Actions → General:**
+  - Workflow permissions: read repository contents.
+  - Do not let Actions create or approve pull requests.
+  - Require approval for outside contributors.
+- **Variables:** `DAYFLOW_DB_AUTOMATION=on`, only while a migration is planned.
+- **Before and after a run:** reset the database password in Supabase. Afterwards, delete the secret and set the variable to `off`.
+
+**Approving.**
+- Approve **check** only if the run summary's commit and fingerprints match the reviewed ones.
+- Approve **apply** only after reading the check output.
+
+**Function names.** The migration creates only `dayflow_guard_preferences()`, `dayflow_guard_row()` and
+`dayflow_delete_account()`.
+- Each is marked with a `DAYFLOW-managed` comment.
+- It stops if a function with one of those names exists that DAYFLOW did not create.
+- v1's `delete_my_account()` and `touch_synced_at()` are left untouched.
+- The app now calls `dayflow_delete_account`, so account deletion requires this migration.
+
