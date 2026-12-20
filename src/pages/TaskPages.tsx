@@ -16,9 +16,11 @@ import { ProjectIcon } from '../components/icons'
 import { PageHeader, Empty, Menu, MenuItem, MenuSep, confirmDialog, toast, Progress, Modal, Field, ColorDots, Segmented } from '../components/ui'
 
 export function InboxPage() {
-  const tasks = useData('tasks')
+  const tasks = useData('tasks'), projects = useData('projects')
+  // Tasks whose project was deleted on another device (while this one was offline) land here, not out of sight.
+  const ids = useMemo(() => new Set(projects.map(p => p.id)), [projects])
   return <><PageHeader icon={<Inbox size={24} className="text-ink-400" />} title="Inbox" subtitle="Everything without a project. Capture now, organize later." />
-    <TaskViews viewKey="inbox" tasks={tasks.filter(t => !t.projectId)} addDefaults={{ projectId: null }} showProject={false} emptyTitle="Inbox zero" emptyBody="Nothing waiting to be organized. Press Q anywhere to capture a task." /></>
+    <TaskViews viewKey="inbox" tasks={tasks.filter(t => !t.projectId || !ids.has(t.projectId))} addDefaults={{ projectId: null }} showProject={false} emptyTitle="Inbox zero" emptyBody="Nothing waiting to be organized. Press Q anywhere to capture a task." /></>
 }
 
 export function TodayPage() {
@@ -95,8 +97,8 @@ export function CompletedPage() {
       Object.entries(byDay).map(([d, cs]) => <section key={d} className="mb-6"><h2 className="text-sm font-semibold text-ink-100 pb-1.5 border-b border-ink-800 mb-1">{relativeDay(d, today, prefs.dateFormat)} <span className="text-ink-500 font-normal">· {cs.length}</span></h2>
         {cs.map(c => { const t = tasks.find(x => x.id === c.taskId); return <div key={c.id} className="flex items-center gap-3 py-2 border-b border-ink-800/60 text-sm">
           <CheckCircle2 size={16} className="text-ink-500 shrink-0" /><span className="flex-1 text-ink-300 line-through decoration-ink-600">{c.title}</span>
-          <span className="text-xs text-ink-500 hidden sm:inline">{lk.projectName(c.projectId)}</span><span className="text-xs text-ink-600">{new Date(c.at).toLocaleTimeString([], { timeStyle: 'short' })}</span>
-          {t?.completed ? <button className="btn-ghost !h-7 text-xs" onClick={() => { toggleComplete(t.id); toast('Task reopened', { undo: true }) }}><RotateCcw size={12} />Reopen</button> : t?.recurrence ? <span className="text-[11px] text-ink-600">recurring</span> : !t ? <span className="text-[11px] text-ink-600">deleted</span> : null}
+          <span className="text-xs text-ink-500 hidden sm:inline">{lk.projectName(c.projectId)}</span><span className="text-xs text-ink-500">{new Date(c.at).toLocaleTimeString([], { timeStyle: 'short' })}</span>
+          {t?.completed ? <button className="btn-ghost !h-7 text-xs" onClick={() => { toggleComplete(t.id); toast('Task reopened', { undo: true }) }}><RotateCcw size={12} />Reopen</button> : t?.recurrence ? <span className="text-[11px] text-ink-500">recurring</span> : !t ? <span className="text-[11px] text-ink-500">deleted</span> : null}
         </div> })}
       </section>)}
     {sorted.length > limit && <button className="btn-outline w-full" onClick={() => setLimit(l => l + 200)}>Load more</button>}
@@ -196,7 +198,7 @@ export function FiltersPage() {
         <Field label="Name"><input className="input" value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} placeholder="e.g. Urgent work" data-testid="filter-name" /></Field>
         <Field label="Query" error={preview?.error} hint={preview && !preview.error ? `${preview.tasks.length} matching task${preview.tasks.length === 1 ? '' : 's'}` : undefined}><input className="input font-mono" value={editing.query} onChange={e => setEditing({ ...editing, query: e.target.value })} placeholder="(today | overdue) & p1" data-testid="filter-query" /></Field>
         <Field label="Color"><ColorDots colors={LABEL_COLORS} value={editing.color} onChange={color => setEditing({ ...editing, color })} /></Field>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">{FILTER_HELP.map(([k, v]) => <button type="button" key={k} className="text-left hover:text-ink-100 text-ink-400" onClick={() => setEditing({ ...editing, query: (editing.query ? editing.query + ' & ' : '') + (k.includes('…') ? 'p1' : k.includes('|') ? '' : k) })}><code className="text-ink-200">{k}</code> {v && <span className="text-ink-600">— {v}</span>}</button>)}</div>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">{FILTER_HELP.map(([k, v]) => <button type="button" key={k} className="text-left hover:text-ink-100 text-ink-400" onClick={() => setEditing({ ...editing, query: (editing.query ? editing.query + ' & ' : '') + (k.includes('…') ? 'p1' : k.includes('|') ? '' : k) })}><code className="text-ink-200">{k}</code> {v && <span className="text-ink-500">— {v}</span>}</button>)}</div>
         {preview && !preview.error && preview.tasks.length > 0 && <div className="border-t border-ink-800 pt-3"><div className="label">Preview</div>{preview.tasks.slice(0, 6).map(t => <div key={t.id} className="text-sm text-ink-300 truncate py-0.5">• {t.title}</div>)}</div>}
       </div>}
     </Modal>

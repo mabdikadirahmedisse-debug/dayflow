@@ -147,7 +147,7 @@ export function Layout() {
           <button className="hidden md:flex items-center gap-2 h-8 px-3 rounded-lg border border-ink-800 text-ink-500 text-sm hover:border-ink-600 w-72" onClick={() => setPalette(true)}><Search size={14} />Search or run a command…<span className="ml-auto kbd">⌘K</span></button></div>
         <div className="flex items-center gap-1"><button className="btn-icon md:hidden" onClick={() => setPalette(true)} aria-label="Search"><Search size={16} /></button><SyncBadge /><NotificationsBell /><button className="btn-icon" onClick={() => nav('/settings')} aria-label="Settings"><Settings size={15} /></button></div>
       </header>
-      <main className="flex-1 overflow-y-auto" id="main"><div className="max-w-[1100px] mx-auto px-4 md:px-8 py-6 md:py-8 pb-28 md:pb-12"><Suspense fallback={<div className="py-24 flex justify-center"><Spinner size={20} /></div>}><Outlet /></Suspense></div></main>
+      <main className="flex-1 overflow-y-auto outline-none" id="main" tabIndex={-1}><div className="max-w-[1100px] mx-auto px-4 md:px-8 py-6 md:py-8 pb-28 md:pb-12"><Suspense fallback={<div className="py-24 flex justify-center"><Spinner size={20} /></div>}><Outlet /></Suspense></div></main>
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-ink-800 bg-ink-950/95 backdrop-blur safe-b" aria-label="Mobile">
         <div className="grid grid-cols-5 h-16">
           {tabs.map(t => t.to ? <NavLink key={t.l} to={t.to} className={({ isActive }) => cx('flex flex-col items-center justify-center gap-0.5 text-[10px]', isActive ? 'text-ink-50' : 'text-ink-500')}>{t.i}{t.l}</NavLink>

@@ -314,3 +314,124 @@ describe('import', () => {
     expect(b.store.getState().data.activity.map(e => e.action)).toEqual(['Data imported'])
   })
 })
+
+describe('offline edits and multiple devices', () => {
+  it('bulk actions made offline sync after reconnecting; nothing is lost or duplicated', async () => {
+    const server = new FakeServer()
+    const phone = await setup(A, server)
+    const ids = ['a', 'b', 'c'].map(n => phone.a.createTask({ title: n }).id); await phone.sync.syncNow()
+    server.online = false
+    phone.tick(); phone.a.bulkPriority(ids, 1); phone.a.bulkComplete(ids.slice(0, 2)); phone.a.bulkDelete([ids[2]])
+    expect(await phone.sync.syncNow()).toBe(false) // offline: kept in the queue
+    expect(phone.store.getState().outbox.length).toBeGreaterThan(0)
+    server.online = true; await phone.sync.syncNow()
+    expect(phone.store.getState().outbox).toHaveLength(0)
+    const laptop = await setup(A, server); await laptop.sync.syncNow()
+    expect(laptop.all().map(t => t.title).sort()).toEqual(['a', 'b'])
+    expect(laptop.all().every(t => t.priority === 1 && t.completed)).toBe(true)
+    expect(laptop.store.getState().data.completions).toHaveLength(2)
+    expect(laptop.store.getState().data.activity.map(e => e.action)).toContain('Deleted 1 task')
+  })
+  it('an undo made offline reaches the server after reconnecting', async () => {
+    const server = new FakeServer()
+    const d = await setup(A, server)
+    const ids = ['a', 'b'].map(n => d.a.createTask({ title: n }).id); await d.sync.syncNow()
+    d.tick(); d.a.bulkDelete(ids); await d.sync.syncNow()
+    server.online = false; d.tick(); expect(d.store.undoAction().ok).toBe(true); await d.sync.syncNow()
+    server.online = true; await d.sync.syncNow()
+    const other = await setup(A, server); await other.sync.syncNow()
+    expect(other.all().map(t => t.title).sort()).toEqual(['a', 'b'])
+  })
+  it('a deletion made on one device can be restored on another, even while that one is offline', async () => {
+    const server = new FakeServer()
+    const laptop = await setup(A, server), phone = await setup(A, server)
+    const p = laptop.a.createProject({ name: 'Garden' }).id
+    const t = laptop.a.createTask({ title: 'Plant tulips', projectId: p }).id; await laptop.sync.syncNow()
+    laptop.tick(); laptop.a.deleteProject(p, 'delete'); await laptop.sync.syncNow()
+    await phone.sync.syncNow()
+    expect(phone.get(t)).toBeUndefined()
+    server.online = false
+    const entry = phone.store.getState().data.activity.find(e => e.action === 'Project deleted')!
+    phone.tick(); expect(phone.activity.restoreActivity(entry.id)).toBe(2)
+    server.online = true; await phone.sync.syncNow(); await laptop.sync.syncNow()
+    expect(laptop.get(t)).toMatchObject({ title: 'Plant tulips', projectId: p })
+    expect(laptop.store.getState().data.projects.some(x => x.id === p)).toBe(true)
+    expect(laptop.activity.restorable(laptop.store.getState().data.activity.find(e => e.id === entry.id)!)).toBe(0)
+  })
+  it('two devices restoring the same deletion at once create no duplicates', async () => {
+    const server = new FakeServer()
+    const d1 = await setup(A, server), d2 = await setup(A, server)
+    const t = d1.a.createTask({ title: 'once' }).id; await d1.sync.syncNow()
+    d1.tick(); d1.a.deleteTask(t); await d1.sync.syncNow(); await d2.sync.syncNow()
+    const id = d1.store.getState().data.activity.at(-1)!.id
+    d1.tick(); d1.activity.restoreActivity(id); d2.tick(); d2.activity.restoreActivity(id)
+    await d1.sync.syncNow(); await d2.sync.syncNow(); await d1.sync.syncNow()
+    for (const d of [d1, d2]) expect(d.all().filter(x => x.id === t)).toHaveLength(1)
+    expect(server.rowsOf(A, 'tasks').filter(r => r.id === t && !r.deleted)).toHaveLength(1)
+  })
+  it('project copies made on two offline devices stay separate and keep the original intact', async () => {
+    const server = new FakeServer()
+    const d1 = await setup(A, server)
+    const p = d1.a.createProject({ name: 'Base' }).id; d1.a.createTask({ title: 'step', projectId: p }); await d1.sync.syncNow()
+    const d2 = await setup(A, server); await d2.sync.syncNow()
+    server.online = false
+    d1.tick(); d1.a.duplicateProject(p); d2.tick(); d2.a.duplicateProject(p)
+    server.online = true; await d1.sync.syncNow(); await d2.sync.syncNow(); await d1.sync.syncNow()
+    expect(d1.store.getState().data.projects.filter(x => x.name === 'Base (copy)')).toHaveLength(2)
+    expect(d1.all().filter(x => x.title === 'step')).toHaveLength(3)
+    expect(d1.all().filter(x => x.projectId === p)).toHaveLength(1)
+  })
+})
+
+describe('restore puts links back', () => {
+  it('restoring a project deleted with "move tasks to Inbox" moves its tasks back, into their sections', async () => {
+    const d = await setup()
+    const p = d.a.createProject({ name: 'Work' }).id, s = d.a.createSection(p, 'Now').id
+    const t1 = d.a.createTask({ title: 'in section', projectId: p, sectionId: s }).id
+    const t2 = d.a.createTask({ title: 'loose', projectId: p }).id
+    const t3 = d.a.createTask({ title: 'moved later', projectId: p }).id
+    d.tick(); d.a.deleteProject(p, 'inbox')
+    const other = d.a.createProject({ name: 'Other' }).id
+    d.tick(); d.a.updateTask(t3, { projectId: other }) // placed somewhere else since: must stay there
+    const e = d.store.getState().data.activity.find(x => x.action === 'Project deleted')!
+    d.tick(); expect(d.activity.restoreActivity(e.id)).toBe(2)
+    expect(d.get(t1)).toMatchObject({ projectId: p, sectionId: s })
+    expect(d.get(t2)).toMatchObject({ projectId: p, sectionId: null })
+    expect(d.get(t3)).toMatchObject({ projectId: other })
+    d.tick(); expect(d.store.undoAction().ok).toBe(true) // restoring is itself undoable
+    expect(d.store.getState().data.projects.some(x => x.id === p)).toBe(false)
+  })
+  it('restoring a deleted label puts it back on its tasks', async () => {
+    const d = await setup()
+    const l = d.a.createLabel('urgent').id
+    const t = d.a.createTask({ title: 'x', labelIds: [l] }).id
+    d.tick(); d.a.deleteLabel(l)
+    expect(d.get(t)!.labelIds).toEqual([])
+    d.tick(); d.activity.restoreActivity(d.store.getState().data.activity.at(-1)!.id)
+    expect(d.get(t)!.labelIds).toEqual([l])
+  })
+  it('history entries stay under the server row limit even with huge titles', async () => {
+    const d = await setup()
+    const ids = Array.from({ length: 150 }, (_, i) => d.a.createTask({ title: 'y'.repeat(20000) + i }).id)
+    d.tick(); d.a.bulkPriority(ids, 1)
+    const e = d.store.getState().data.activity.at(-1)!
+    expect(e.items[0].title.length).toBeLessThanOrEqual(120)
+    expect(JSON.stringify(e).length).toBeLessThan(256 * 1024)
+  })
+})
+
+describe('records that point at something deleted on another device', () => {
+  it('moving into a project that no longer exists does nothing (no invisible tasks)', async () => {
+    const d = await setup()
+    const t = d.a.createTask({ title: 'x' }).id
+    expect(d.a.bulkMove([t], 'ffffffff-0000-4000-8000-00000000dead', null)).toBe(0)
+    d.a.moveTask(t, { projectId: 'ffffffff-0000-4000-8000-00000000dead', sectionId: null })
+    expect(d.get(t)!.projectId).toBeNull()
+  })
+  it('a section that no longer exists is dropped when moving', async () => {
+    const d = await setup()
+    const p = d.a.createProject({ name: 'P' }).id; const t = d.a.createTask({ title: 'x' }).id
+    expect(d.a.bulkMove([t], p, 'ffffffff-0000-4000-8000-00000000dead')).toBe(1)
+    expect(d.get(t)).toMatchObject({ projectId: p, sectionId: null })
+  })
+})

@@ -16,6 +16,12 @@ const set = (next: Set<string>) => emit(next, true)
 /** Selection mode is on while tasks are selected, or after "Select" was chosen (even with none picked yet). */
 export const useSelection = () => useSyncExternalStore(f => { subs.add(f); return () => { subs.delete(f) } }, () => snap)
 export const getSelection = () => snap
+const subscribe = (f: () => void) => { subs.add(f); return () => { subs.delete(f) } }
+/** Per-row view of the selection: a row re-renders only when its own state (or the mode) changes. */
+export function useRowSelection(id: string): { selected: boolean; selecting: boolean } {
+  const k = useSyncExternalStore(subscribe, () => (snap.active ? 2 : 0) + (snap.ids.has(id) ? 1 : 0))
+  return { selected: (k & 1) === 1, selecting: (k & 2) === 2 }
+}
 export const isSelecting = () => snap.active
 export function startSelecting() { if (!snap.active) emit(selected, true) }
 

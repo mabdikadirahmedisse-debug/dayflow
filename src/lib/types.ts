@@ -80,6 +80,9 @@ export interface Activity extends Base {
   actor: string; device: string
   items: ActivityItem[]; count: number; projectIds: string[]
   snapshot: { col: ActivityCol | 'completions'; record: { id: string } & Record<string, unknown> }[] | null
+  /** Links the deletion removed from records it kept (e.g. tasks moved to the Inbox when their project was
+   *  deleted, a label taken off tasks). Restoring puts them back. */
+  relinks?: { id: string; field: 'projectId' | 'sectionId' | 'parentId' | 'labelIds'; value: string }[] | null
   restoredAt: string | null
 }
 

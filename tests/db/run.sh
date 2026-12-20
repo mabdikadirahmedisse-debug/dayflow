@@ -32,9 +32,9 @@ run upgrade "$M" "$M"
 if cmp -s "$TMP/before" "$TMP/after"; then echo "ok - existing rows are byte-for-byte unchanged by the migration (incl. an oversized v1 row)"; else echo "FAIL: migration changed existing data"; exit 1; fi
 run upgrade "$TMP/assertions.sql"
 
-echo "• Scenario 2: empty project → migration only → checks"
+echo "• Scenario 2: empty project → migration (twice) → checks"
 "${PSQL[@]}" -d postgres -c 'create database fresh'
-run fresh "$S" "$H" "$M" "$TMP/assertions.sql"
+run fresh "$S" "$H" "$M" "$M" "$TMP/assertions.sql"
 echo "• Scenario 3: tables missing DAYFLOW columns (with data) → migration → checks"
 "${PSQL[@]}" -d postgres -c 'create database partial'
 run partial "$S" "$H" "$TMP/legacy-partial.sql" "$M"
@@ -53,4 +53,25 @@ after=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_class where
 kept=$("${PSQL[@]}" -d incompatible -At -c "select title from public.tasks where id='t1'")
 pol=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_policies")
 [ "$before" = "$after" ] && [ "$kept" = "keep me" ] && [ "$pol" = 0 ] && echo "ok - nothing was created, changed or removed" || { echo "FAIL: database changed ($before→$after, '$kept', $pol policies)"; exit 1; }
+
+echo "• Scenario 5: hand-made insecure tables (open policies, no RLS, no cascade, PUBLIC grant) → migration (twice) → checks"
+"${PSQL[@]}" -d postgres -c 'create database insecure'
+run insecure "$S" "$H" "$TMP/legacy-insecure.sql" "$M" "$M" "$TMP/insecure-checks.sql"
+
+echo "• Scenario 6: realtime publication FOR ALL TABLES → migration (twice) → checks"
+"${PSQL[@]}" -d postgres -c 'create database allpub'
+"${PSQL[@]}" -d allpub -f "$S" >/dev/null 2>&1 || { echo "FAIL: stub"; exit 1; }
+"${PSQL[@]}" -d allpub -c 'drop publication supabase_realtime' -c 'create publication supabase_realtime for all tables'
+run allpub "$H" "$M" "$M"
+echo "ok - migration works when the publication already covers all tables"
+
+echo "• Scenario 7: a view uses a DAYFLOW table name → migration must stop and change nothing"
+"${PSQL[@]}" -d postgres -c 'create database viewname'
+run viewname "$S" "$H"
+"${PSQL[@]}" -d viewname -c "create view public.goals as select gen_random_uuid() as id, null::uuid as user_id"
+before=$("${PSQL[@]}" -d viewname -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+if out=$("${PSQL[@]}" -d viewname -f "$M" 2>&1); then echo "FAIL: migration ran over a view"; exit 1; fi
+echo "$out" | grep -q "public.goals exists but is not a table" && echo "ok - stopped with a clear message" || { echo "FAIL: unexpected error: $out"; exit 1; }
+after=$("${PSQL[@]}" -d viewname -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+[ "$before" = "$after" ] && echo "ok - nothing was created" || { echo "FAIL: database changed"; exit 1; }
 echo "✓ database tests passed"

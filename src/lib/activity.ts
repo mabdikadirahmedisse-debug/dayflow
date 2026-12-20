@@ -20,9 +20,11 @@ export const SNAPSHOT_DAYS = 30, HISTORY_DAYS = 180, HISTORY_MAX = 2000
 
 type Rec = { id: string } & Record<string, unknown>
 const isTracked = (c: string): c is ActivityCol => (TRACKED as string[]).includes(c)
+export const TITLE_MAX = 120
 export function titleOf(col: ActivityCol, r: Rec | null): string {
   if (!r) return ''
-  return String(col === 'labels' ? '@' + r.name : (col === 'tasks' ? r.title : r.name) ?? '')
+  const s = String(col === 'labels' ? '@' + r.name : (col === 'tasks' ? r.title : r.name) ?? '')
+  return s.length > TITLE_MAX ? s.slice(0, TITLE_MAX - 1) + '…' : s
 }
 function changedFields(before: Rec, after: Rec): string[] {
   const out: string[] = []
@@ -51,13 +53,22 @@ export function buildActivity(label: string, changes: Change[], kind: Activity['
     if (op === 'deleted') removed.push({ col: c.col, record: b! })
   }
   if (!items.length) return null
-  const snapshot = removed.length && JSON.stringify(removed).length <= SNAPSHOT_MAX ? removed : null
+  // Links the deletion removed from records that were kept (tasks moved to the Inbox, labels taken off).
+  const gone = new Set(removed.map(x => x.record.id)), relinks: NonNullable<Activity['relinks']> = []
+  if (gone.size) for (const c of rel) {
+    if (c.col !== 'tasks' || !c.before || !c.after) continue
+    const b = c.before as Rec, a = c.after as Rec
+    for (const f of ['projectId', 'sectionId', 'parentId'] as const) if (typeof b[f] === 'string' && gone.has(b[f] as string) && a[f] !== b[f]) relinks.push({ id: c.id, field: f, value: b[f] as string })
+    for (const l of (b.labelIds as string[] | undefined) ?? []) if (gone.has(l) && !((a.labelIds as string[] | undefined) ?? []).includes(l)) relinks.push({ id: c.id, field: 'labelIds', value: l })
+  }
+  const fits = removed.length > 0 && JSON.stringify(removed).length + JSON.stringify(relinks).length <= SNAPSHOT_MAX
+  const snapshot = fits ? removed : null
   const s = getState(), at = nowISO()
   return {
     id: uid(), createdAt: at, updatedAt: at, at, kind,
     action: kind === 'undo' ? `Undid: ${label}` : label,
     actor: s.profile?.name || s.profile?.email || 'You', device: deviceName(),
-    items: items.slice(0, 100), count: items.length, projectIds: [...projectIds], snapshot, restoredAt: null,
+    items: items.slice(0, 100), count: items.length, projectIds: [...projectIds].slice(0, 200), snapshot, relinks: fits && relinks.length ? relinks : null, restoredAt: null,
   }
 }
 
@@ -96,6 +107,15 @@ export function restoreActivity(id: string): number {
       }
       if (x.col === 'sections' && !exists('projects', r.projectId)) continue // a section needs its project
       t.changes.push({ col: x.col, id: r.id, before: null, after: r })
+    }
+    // Put back links the deletion removed, unless the record has been placed somewhere else since.
+    for (const r of a.relinks ?? []) {
+      if (!back.has(r.value)) continue
+      const cur = t.get('tasks', r.id); if (!cur) continue
+      if (r.field === 'labelIds') { if (!cur.labelIds.includes(r.value)) t.update('tasks', r.id, { labelIds: [...cur.labelIds, r.value] }) }
+      else if (r.field === 'projectId') { if (cur.projectId === null) t.update('tasks', r.id, { projectId: r.value, sectionId: null }) }
+      else if (r.field === 'sectionId') { const sec = t.get('sections', r.value); if (cur.sectionId === null && !cur.parentId && sec && cur.projectId === sec.projectId) t.update('tasks', r.id, { sectionId: r.value }) }
+      else if (cur.parentId === null) { const p = t.get('tasks', r.value); if (p && p.projectId === cur.projectId) t.update('tasks', r.id, { parentId: r.value, sectionId: null }) }
     }
     t.update('activity', a.id, { restoredAt: stamp })
   })

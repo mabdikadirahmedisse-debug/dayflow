@@ -255,7 +255,37 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     ok((await mp.textContent('[data-testid=bulk-count]')).trim().startsWith('2'), 'tap adds to the selection')
     const bar = await mp.locator('[data-testid=bulk-bar]').boundingBox(); const vw = mp.viewportSize().width
     ok(bar.x >= 0 && bar.x + bar.width <= vw, 'bulk bar fits the phone screen')
-    await mp.screenshot({ path: SHOT + 'mobile-bulk.png' }); await m.close()
+    await mp.screenshot({ path: SHOT + 'mobile-bulk.png' })
+    const noSideScroll = () => mp.evaluate(() => [document.documentElement, document.getElementById('main')].every(el => !el || el.scrollWidth <= el.clientWidth + 1))
+    ok(await noSideScroll(), 'project page with the bulk bar has no sideways scrolling')
+    await mp.goto(URL + '/activity'); await mp.waitForSelector('[data-testid=activity-entry]'); await mp.screenshot({ path: SHOT + 'mobile-activity.png' })
+    ok(await noSideScroll(), 'Activity page fits the phone width')
+    const restore = await mp.locator('[data-testid=activity-restore]').first().boundingBox().catch(() => null)
+    ok(!restore || restore.height >= 32, 'Restore button is a comfortable touch target')
+    await m.close()
+  })
+  await step('hostile content and dangling links (import / other devices)', async () => {
+    const proj = (await data(p)).projects.find(x => x.name === 'Bulkproj')
+    await p.goto(URL + '/settings'); await p.waitForTimeout(800) // let pending saves finish so they can't overwrite the injected data
+    await p.evaluate(({ projId }) => {
+      const id = localStorage.getItem('dayflow:session'); const k = `dayflow:${id}:data`; const d = JSON.parse(localStorage.getItem(k))
+      const now = new Date().toISOString(); const base = { createdAt: now, updatedAt: now }
+      d.notes.push({ ...base, id: 'eeeeeeee-0000-4000-8000-000000000001', title: 'Hostile note', html: '<p>hello</p><form><img src=x onerror="window.__xss=1"></form><svg><animate onbegin="window.__xss=2" attributeName=x dur=1s></animate></svg><a href="javascript:window.__xss=3">bad link</a>', folderId: null, tags: [], pinned: true, archived: false, projectId: null, goalId: null })
+      const t = { ...base, description: '', dueDate: null, dueTime: null, durationMin: null, priority: 4, sectionId: null, parentId: null, labelIds: [], recurrence: null, reminders: [], comments: [], completed: false, completedAt: null, completedCount: 0, archived: false, order: 99, noteId: null }
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000002', title: 'Hostile link task', projectId: null, links: [{ id: 'l1', url: 'javascript:window.__xss=4', name: 'click me' }] })
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000003', title: 'Orphan of deleted project', projectId: 'ffffffff-0000-4000-8000-00000000dead', links: [] })
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000004', title: 'Orphan of deleted section', projectId: projId, sectionId: 'ffffffff-0000-4000-8000-00000000beef', links: [] })
+      localStorage.setItem(k, JSON.stringify(d))
+    }, { projId: proj.id })
+    await p.goto(URL + '/notes'); await p.click('text=Hostile note'); await p.waitForTimeout(400)
+    await p.locator('a:has-text("bad link")').first().click({ modifiers: ['Alt'] }).catch(() => {})
+    ok(await p.evaluate(() => !window.__xss), 'note HTML with script handlers is neutralised')
+    ok(await p.locator('[contenteditable] img, [contenteditable] svg').count() === 0, 'no <img>/<svg> from the hostile note reaches the page')
+    await p.goto(URL + '/inbox'); ok(await p.locator('text=Orphan of deleted project').isVisible(), 'a task whose project was deleted elsewhere is shown in the Inbox')
+    await p.click('button[aria-label="Open Hostile link task"]'); await p.waitForTimeout(200)
+    ok(await p.evaluate(() => [...document.querySelectorAll('a')].every(a => !/^javascript:/i.test(a.getAttribute('href') || ''))), 'javascript: task links are never rendered as links')
+    await p.keyboard.press('Escape')
+    await p.goto(URL + '/project/' + proj.id); ok(await p.locator('text=Orphan of deleted section').isVisible(), 'a task whose section was deleted elsewhere is shown in its project')
   })
   await step('export + delete account', async () => {
     await p.goto(URL + '/settings'); const [dl] = await Promise.all([p.waitForEvent('download'), p.click('[data-testid=export-json]')]); ok(dl.suggestedFilename().endsWith('.json'), 'export downloads')

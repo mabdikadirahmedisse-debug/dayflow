@@ -23,6 +23,7 @@ export function DuplicateProjectDialog({ project, onClose }: { project: Project;
     <button className="btn-primary" data-testid="dup-confirm" disabled={!name.trim()} onClick={() => {
       const p = duplicateProject(project.id, o, name); onClose()
       if (p) { toast(`Created “${p.name}” with ${count} task${count === 1 ? '' : 's'}`, { undo: true }); nav('/project/' + p.id) }
+      else toast('This project no longer exists — it may have been deleted on another device.', { kind: 'err' })
     }}>Duplicate</button></>}>
     <div className="space-y-3">
       <Field label="New project name"><input className="input" value={name} onChange={e => setName(e.target.value)} data-testid="dup-name" /></Field>

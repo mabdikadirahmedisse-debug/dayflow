@@ -75,6 +75,25 @@ This update overrides anything below that disagrees with it.
   - Undo is now targeted and refuses to overwrite newer changes.
   - Tests: `tests/features.test.ts`, the new steps in `tests/e2e.cjs`, and `activity_log` checks in
     `tests/db/assertions.sql`.
+- **Readiness review (same day):**
+  - **Migration security:** it now replaces every existing policy, whatever its name. Before, a leftover
+    permissive policy, such as a dashboard "read access for all users" template, would have exposed everyone's
+    rows on an existing project. It also revokes PUBLIC grants and handles a FOR ALL TABLES realtime publication.
+  - **Migration preflight:** it stops cleanly if a DAYFLOW table name is used by a view.
+  - **Account deletion:** `delete_my_account` deletes rows explicitly, so it works even without
+    ON DELETE CASCADE.
+  - **Database tests:** scenarios 5–7 in `tests/db/run.sh`.
+  - **XSS fix:** the note HTML sanitizer let nested `<img onerror>` through, for example via a malicious
+    import. It now rebuilds clean HTML, and `javascript:` task links are never rendered.
+  - **Restore:** restoring now puts back the links a deletion removed, such as tasks moved to the Inbox with a
+    deleted project, or a deleted label.
+  - **Dangling references:** tasks whose project or section was deleted on another device are shown, not
+    hidden. Moving into a deleted project is refused.
+  - **Accessibility and performance:**
+    - contrast: secondary text now meets WCAG AA
+    - bulk bar buttons have labels
+    - focus is kept when the bulk bar closes
+    - each row only re-renders when its own selection changes
 - **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
   Google, realtime, `delete_my_account` permissions on Supabase, real network sync).
 

@@ -4,7 +4,7 @@ import { CheckCircle2, CalendarDays, Flag, Tag, FolderInput, Trash2, X, CheckSqu
 import { Priority } from '../lib/types'
 import { useData } from '../lib/store'
 import { bulkComplete, bulkDelete, bulkReschedule, bulkPriority, bulkLabels, bulkMove, descendants } from '../lib/actions'
-import { useSelection, toggleSelect, selectRange, clearSelection, pruneSelection, selectAllVisible, getSelection } from '../lib/selection'
+import { useSelection, useRowSelection, toggleSelect, selectRange, clearSelection, pruneSelection, selectAllVisible, getSelection } from '../lib/selection'
 import { useToday } from '../lib/selectors'
 import { addDays, weekday } from '../lib/dates'
 import { cx } from '../lib/util'
@@ -19,7 +19,7 @@ const LONG_PRESS_MS = 450
  * Controls marked data-no-select (menus, checkboxes) keep their own behaviour.
  */
 export function useSelectGesture(id: string) {
-  const { ids: sel, active: selecting } = useSelection(); const selected = sel.has(id)
+  const { selected, selecting } = useRowSelection(id)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null); const fired = useRef(false); const start = useRef({ x: 0, y: 0 })
   const cancel = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null } }
   useEffect(() => cancel, [])
@@ -66,6 +66,12 @@ export function BulkBar() {
     }
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k)
   }, [])
+  // When the bar closes (action done, Esc, ✕), keep keyboard focus in the page instead of losing it to <body>.
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && !active && (!document.activeElement || document.activeElement === document.body)) document.getElementById('main')?.focus({ preventScroll: true })
+    wasActive.current = active
+  }, [active])
   if (!active) return null
   const ids = [...sel]; const chosen = tasks.filter(t => sel.has(t.id))
   const n = chosen.length; const word = `${n} task${n === 1 ? '' : 's'}`
@@ -89,9 +95,9 @@ export function BulkBar() {
       <span className="text-sm text-ink-100 font-medium tabular-nums px-1 whitespace-nowrap" data-testid="bulk-count" aria-live="polite">{n}<span className="hidden sm:inline"> selected</span></span>
       {!n && <span className="text-xs text-ink-500 hidden sm:inline">Click tasks to select them · Shift-click selects a range</span>}
       <div className="flex-1 flex items-center justify-end gap-0.5">
-        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={() => { const r = bulkComplete(ids); clearSelection(); done(r.done === 'reopened' ? `Reopened ${r.count}` : `Completed ${r.count} task${r.count === 1 ? '' : 's'}`) }} data-testid="bulk-complete">
+        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={() => { const r = bulkComplete(ids); clearSelection(); done(r.done === 'reopened' ? `Reopened ${r.count}` : `Completed ${r.count} task${r.count === 1 ? '' : 's'}`) }} aria-label={allDone ? `Reopen ${word}` : `Complete ${word}`} data-testid="bulk-complete">
           <CheckCircle2 size={15} /><span className="hidden sm:inline">{allDone ? 'Reopen' : 'Complete'}</span></button>
-        <Menu up align="right" label="Reschedule" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label="Reschedule" data-testid="bulk-date"><CalendarDays size={15} /><span className="hidden sm:inline">Date</span></button>}>
+        <Menu up align="right" label="Reschedule" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label={`Reschedule ${word}`} data-testid="bulk-date"><CalendarDays size={15} /><span className="hidden sm:inline">Date</span></button>}>
           {c => <>
             <MenuItem icon={<Sun size={14} />} onClick={() => { c(); date(today) }}>Today</MenuItem>
             <MenuItem icon={<Sunrise size={14} />} onClick={() => { c(); date(addDays(today, 1)) }}>Tomorrow</MenuItem>
@@ -104,10 +110,10 @@ export function BulkBar() {
             </form>
           </>}
         </Menu>
-        <Menu up align="right" label="Priority" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label="Priority" data-testid="bulk-priority"><Flag size={15} /><span className="hidden sm:inline">Priority</span></button>}>
+        <Menu up align="right" label="Priority" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label={`Set priority of ${word}`} data-testid="bulk-priority"><Flag size={15} /><span className="hidden sm:inline">Priority</span></button>}>
           {c => ([1, 2, 3, 4] as Priority[]).map(p => <MenuItem key={p} icon={<Flag size={14} style={{ color: PRIORITY_COLOR[p] }} fill={p < 4 ? PRIORITY_COLOR[p] : 'none'} />} onClick={() => { c(); bulkPriority(ids, p); done(`Priority P${p} set on ${word}`) }}>{p === 4 ? 'No priority (P4)' : `Priority ${p}`}</MenuItem>)}
         </Menu>
-        <Menu up align="right" label="Labels" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label="Labels" data-testid="bulk-labels"><Tag size={15} /><span className="hidden sm:inline">Labels</span></button>}>
+        <Menu up align="right" label="Labels" trigger={o => <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={o} aria-label={`Labels for ${word}`} data-testid="bulk-labels"><Tag size={15} /><span className="hidden sm:inline">Labels</span></button>}>
           {() => labels.length === 0 ? <div className="px-3 py-2 text-sm text-ink-400 max-w-[220px]">No labels yet. Create them in Filters &amp; Labels.</div> : labels.map(l => {
             const has = chosen.filter(t => t.labelIds.includes(l.id)).length, all = has === n && n > 0
             return <MenuItem key={l.id} icon={all ? <CheckSquare size={14} /> : has ? <Minus size={14} /> : <Square size={14} />}
@@ -115,9 +121,9 @@ export function BulkBar() {
               <span style={{ color: l.color }}>@{l.name}</span><span className="ml-auto text-[11px] text-ink-500">{has ? `${has}/${n}` : ''}</span></MenuItem>
           })}
         </Menu>
-        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={() => setMoving(true)} aria-label="Move" data-testid="bulk-move"><FolderInput size={15} /><span className="hidden sm:inline">Move</span></button>
-        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm text-red-400" onClick={del} aria-label="Delete" data-testid="bulk-delete"><Trash2 size={15} /><span className="hidden sm:inline">Delete</span></button>
-        <button className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-xs text-ink-400 whitespace-nowrap" onClick={selectAllVisible} title="Select all (Ctrl/⌘ + A)" data-testid="bulk-select-all">All</button>
+        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm" onClick={() => setMoving(true)} aria-label={`Move ${word}`} data-testid="bulk-move"><FolderInput size={15} /><span className="hidden sm:inline">Move</span></button>
+        <button disabled={!n} className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-sm text-red-400" onClick={del} aria-label={`Delete ${word}`} data-testid="bulk-delete"><Trash2 size={15} /><span className="hidden sm:inline">Delete</span></button>
+        <button className="btn-ghost !h-9 !px-2 sm:!px-2.5 text-xs text-ink-400 whitespace-nowrap" onClick={selectAllVisible} aria-label="Select all visible tasks" title="Select all (Ctrl/⌘ + A)" data-testid="bulk-select-all">All</button>
       </div>
     </div>
     {moving && <BulkMoveDialog ids={ids} onClose={() => setMoving(false)} />}
@@ -129,7 +135,7 @@ function BulkMoveDialog({ ids, onClose }: { ids: string[]; onClose: () => void }
   const [projectId, setP] = useState<string | null>(null); const [sectionId, setS] = useState<string | null>(null)
   const secs = sections.filter(s => s.projectId === projectId).sort((a, b) => a.order - b.order)
   return <Modal open onClose={onClose} title={`Move ${ids.length} task${ids.length === 1 ? '' : 's'}`} footer={<><button className="btn-ghost" onClick={onClose}>Cancel</button>
-    <button className="btn-primary" data-testid="bulk-move-confirm" onClick={() => { const n = bulkMove(ids, projectId, sectionId); clearSelection(); toast(`Moved ${n} task${n === 1 ? '' : 's'} to ${projects.find(p => p.id === projectId)?.name ?? 'Inbox'}`, { undo: true }); onClose() }}>Move</button></>}>
+    <button className="btn-primary" data-testid="bulk-move-confirm" onClick={() => { const n = bulkMove(ids, projectId, sectionId); if (!n && projectId) { toast('That project no longer exists — it may have been deleted on another device.', { kind: 'err' }); onClose(); return } clearSelection(); toast(`Moved ${n} task${n === 1 ? '' : 's'} to ${projects.find(p => p.id === projectId)?.name ?? 'Inbox'}`, { undo: true }); onClose() }}>Move</button></>}>
     <div className="space-y-4">
       <Field label="Project"><select className="input" value={projectId ?? ''} onChange={e => { setP(e.target.value || null); setS(null) }} data-testid="bulk-move-project"><option value="">Inbox</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
       {secs.length > 0 && <Field label="Section"><select className="input" value={sectionId ?? ''} onChange={e => setS(e.target.value || null)}><option value="">No section</option>{secs.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></Field>}

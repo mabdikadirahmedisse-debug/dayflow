@@ -91,7 +91,9 @@ function ListView({ tasks, project, sort, showDone, addDefaults, showProject, em
     {addDefaults && <AddRow defaults={addDefaults} />}
   </div>
   const secs = sections.filter(s => s.projectId === project.id).sort((a, b) => a.order - b.order)
-  const inSec = (sid: string | null) => roots.filter(t => (t.parentId ? null : t.sectionId) === sid || (t.parentId && sid === null))
+  // A section deleted on another device leaves its tasks with an unknown sectionId: show them unsectioned.
+  const known = new Set(secs.map(x => x.id)); const secOf = (t: Task) => t.parentId || !t.sectionId || !known.has(t.sectionId) ? null : t.sectionId
+  const inSec = (sid: string | null) => roots.filter(t => secOf(t) === sid)
   return <div className="space-y-6">
     <DropZone onDrop={id => moveTask(id, { projectId: project.id, sectionId: null })}>
       {inSec(null).length === 0 && secs.length === 0 && <Empty icon={<CheckCircle2 size={20} />} title={emptyTitle} body={emptyBody} />}
@@ -130,7 +132,7 @@ function BoardView({ tasks, project, sort, addDefaults, showProject }: { tasks: 
   const roots = tasks.filter(t => !t.parentId)
   const cols: { key: string; title: string; color?: string; items: Task[]; onDrop: (id: string, beforeId?: string) => void; defaults: Partial<Task> }[] = project
     ? [{ id: null as string | null, name: 'No section' }, ...sections.filter(s => s.projectId === project.id).sort((a, b) => a.order - b.order)].map(s => ({
-        key: s.id ?? 'none', title: s.name, items: sortTasks(roots.filter(t => t.sectionId === s.id), sort),
+        key: s.id ?? 'none', title: s.name, items: sortTasks(roots.filter(t => (t.sectionId && sections.some(x => x.id === t.sectionId && x.projectId === project.id) ? t.sectionId : null) === s.id), sort),
         onDrop: (id, beforeId) => moveTask(id, { projectId: project.id, sectionId: s.id, beforeId }), defaults: { ...addDefaults, projectId: project.id, sectionId: s.id } }))
     : ([1, 2, 3, 4] as Priority[]).map(p => ({ key: 'p' + p, title: p === 4 ? 'No priority' : `Priority ${p}`, color: PRIORITY_COLOR[p], items: sortTasks(roots.filter(t => t.priority === p), sort),
         onDrop: (id: string) => { updateTask(id, { priority: p }); toast(`Set to P${p}`, { undo: true }) }, defaults: { ...addDefaults, priority: p } }))
@@ -149,7 +151,7 @@ function BoardCard({ t, showProject, onDropBefore }: { t: Task; showProject: boo
   const [over, setOver] = useState(false)
   const { selected, selecting, handlers } = useSelectGesture(t.id)
   const kids = all.filter(k => k.parentId === t.id && !k.archived)
-  return <div {...handlers} data-task-id={t.id} aria-selected={selecting ? selected : undefined} style={{ WebkitTouchCallout: 'none' }} draggable={!selecting} onDragStart={e => e.dataTransfer.setData('text/plain', t.id)} onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(true) }} onDragLeave={() => setOver(false)}
+  return <div {...handlers} data-task-id={t.id} style={{ WebkitTouchCallout: 'none' }} draggable={!selecting} onDragStart={e => e.dataTransfer.setData('text/plain', t.id)} onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(true) }} onDragLeave={() => setOver(false)}
     onDrop={e => { e.preventDefault(); e.stopPropagation(); setOver(false); const id = e.dataTransfer.getData('text/plain'); if (id && id !== t.id) onDropBefore(id) }}
     className={cx('card !rounded-xl p-3 cursor-grab active:cursor-grabbing hover:border-ink-600 transition-colors', over && 'drop-before', t.completed && !selected && 'opacity-50', selected && '!border-ink-300 bg-ink-800/70', selecting && 'select-none')} data-testid="board-card">
     <div className="flex gap-2.5 items-start">
@@ -206,7 +208,7 @@ function TableView({ tasks, showDone }: { tasks: Task[]; showDone: boolean }) {
   return <div className="overflow-x-auto card !rounded-xl" data-testid="table">
     <table className="w-full text-sm min-w-[760px]">
       <thead className="text-[11px] uppercase tracking-wider text-ink-500 border-b border-ink-800"><tr><th className="w-10" /><H k="title">Task</H><H k="project">Project</H><H k="due">Due</H><th className="text-left font-medium px-3 py-2">Time</th><H k="priority">Priority</H><th className="text-left font-medium px-3 py-2">Labels</th><H k="updated">Updated</H></tr></thead>
-      <tbody>{rows.map(t => <tr key={t.id} data-task-id={t.id} aria-selected={selecting ? sel.has(t.id) : undefined} className={cx('border-b border-ink-800/60', sel.has(t.id) ? 'bg-ink-800/70' : 'hover:bg-ink-900/60')}>
+      <tbody>{rows.map(t => <tr key={t.id} data-task-id={t.id} className={cx('border-b border-ink-800/60', sel.has(t.id) ? 'bg-ink-800/70' : 'hover:bg-ink-900/60')}>
         <td className="pl-3">{selecting ? <SelectBox selected={sel.has(t.id)} label={`Select ${t.title}`} onToggle={() => toggleSelect(t.id)} /> : <Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`Complete ${t.title}`} size={16} />}</td>
         <td className="px-3 py-1.5"><input className={cx('w-full bg-transparent outline-none focus:bg-ink-800 rounded px-1 py-1', t.completed && 'line-through text-ink-500')} defaultValue={t.title} key={t.title} onBlur={e => { const v = e.target.value.trim(); if (v && v !== t.title) updateTask(t.id, { title: v }); else e.target.value = t.title }} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} aria-label="Title" />{t.parentId && <span className="text-[10px] text-ink-500 px-1">subtask</span>}</td>
         <td className="px-3"><select className="bg-transparent text-ink-300 outline-none text-sm max-w-[150px]" value={t.projectId ?? ''} onChange={e => updateTask(t.id, { projectId: e.target.value || null })} aria-label="Project"><option value="">Inbox</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></td>

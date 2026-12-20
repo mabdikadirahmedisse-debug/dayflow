@@ -133,6 +133,9 @@ export function bulkLabels(ids: string[], add: string[], remove: string[]): numb
 }
 /** Moves the selection (subtasks follow their parent) to the end of a project/section, keeping their relative order. */
 export function bulkMove(ids: string[], projectId: string | null, sectionId: string | null): number {
+  const d = getState().data
+  if (projectId && !d.projects.some(p => p.id === projectId)) return 0 // deleted meanwhile (e.g. on another device)
+  if (sectionId && !d.sections.some(x => x.id === sectionId && x.projectId === projectId)) sectionId = null
   const all = tasks(); const top = topLevelOf(ids, all).sort((a, b) => a.order - b.order)
   const target = { projectId, sectionId, parentId: null }
   let order = nextOrder(target, all)
@@ -161,6 +164,7 @@ export function duplicateTask(id: string) {
 export function moveTask(id: string, to: { projectId: string | null; sectionId: string | null; parentId?: string | null; beforeId?: string | null }) {
   const task = tasks().find(t => t.id === id); if (!task) return
   if (to.beforeId === id) return
+  if (to.projectId && !getState().data.projects.some(p => p.id === to.projectId)) return // deleted meanwhile
   const parentId = to.parentId ?? null
   if (parentId && (parentId === id || descendants(id).some(d => d.id === parentId))) return // no cycles
   const target = { projectId: to.projectId, sectionId: parentId ? null : to.sectionId, parentId }

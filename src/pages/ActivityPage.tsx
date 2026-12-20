@@ -58,10 +58,10 @@ function Entry({ a }: { a: Activity }) {
       </div>
       <ul className="mt-1 space-y-0.5">{visible.map((i, n) => <li key={i.id + n} className="text-[13px] text-ink-400 truncate"><ItemLine i={i} /></li>)}</ul>
       {a.count > 3 && <button className="mt-1 text-xs text-ink-500 hover:text-ink-200 flex items-center gap-1" onClick={() => setOpen(o => !o)}>{open ? <><ChevronUp size={12} />Show less</> : <><ChevronDown size={12} />{a.count - 3} more</>}</button>}
-      {a.count > a.items.length && open && <div className="text-xs text-ink-600">…and {a.count - a.items.length} more not listed</div>}
+      {a.count > a.items.length && open && <div className="text-xs text-ink-500">…and {a.count - a.items.length} more not listed</div>}
     </div>
     <div className="shrink-0">
-      {can > 0 ? <button className="btn-outline !h-8 text-xs" data-testid="activity-restore" onClick={() => { const n = restoreActivity(a.id); toast(n ? `Restored ${n} item${n === 1 ? '' : 's'}` : 'Nothing left to restore', { undo: n > 0 }) }}><RotateCcw size={13} />Restore</button>
+      {can > 0 ? <button className="btn-outline !h-8 text-xs" data-testid="activity-restore" aria-label={`Restore ${can} item${can === 1 ? '' : 's'} deleted by “${a.action}”`} onClick={() => { const n = restoreActivity(a.id); toast(n ? `Restored ${n} item${n === 1 ? '' : 's'}` : 'Nothing left to restore', { undo: n > 0 }) }}><RotateCcw size={13} />Restore</button>
         : a.restoredAt ? <span className="chip !h-6 text-[11px]">Restored</span> : null}
     </div>
   </li>

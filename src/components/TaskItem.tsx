@@ -47,7 +47,7 @@ export const TaskItem = memo(function TaskItem({ task: t, depth = 0, childCount 
     className={cx('group relative flex items-start gap-2.5 py-2.5 pr-2 border-b border-ink-800/70 transition-colors', selected ? 'bg-ink-800/70' : 'hover:bg-ink-900/60', drop === 'before' && 'drop-before', drop === 'into' && 'drop-into', t.completed && !selected && 'opacity-55', selecting && 'select-none')}
     style={{ paddingLeft: 8 + depth * 26, WebkitTouchCallout: 'none' }}
     {...handlers}
-    data-task-id={t.id} aria-selected={selecting ? selected : undefined}
+    data-task-id={t.id}
     draggable={draggable && !selecting}
     onDragStart={e => { setDragTask(t.id); e.dataTransfer.setData('text/plain', t.id); e.dataTransfer.effectAllowed = 'move' }}
     onDragEnd={() => setDragTask(null)}
@@ -56,7 +56,7 @@ export const TaskItem = memo(function TaskItem({ task: t, depth = 0, childCount 
     onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); const mode = drop; setDrop(null); if (!id || id === t.id) return; if (mode === 'into') onDropInto?.(id); else onDropBefore?.(id) }}
     data-testid="task-row"
   >
-    {draggable && <GripVertical size={14} className="absolute left-0 top-3.5 text-ink-600 opacity-0 group-hover:opacity-100 cursor-grab hidden md:block" style={{ left: depth * 26 - 6 }} aria-hidden />}
+    {draggable && <GripVertical size={14} className="absolute left-0 top-3.5 text-ink-500 opacity-0 group-hover:opacity-100 cursor-grab hidden md:block" style={{ left: depth * 26 - 6 }} aria-hidden />}
     {childCount > 0 ? <button data-no-select className="mt-0.5 -ml-1 text-ink-500 hover:text-ink-100" onClick={onToggleCollapse} aria-label={collapsed ? 'Expand subtasks' : 'Collapse subtasks'}>{collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}</button> : <span className="w-[10px] -ml-1" />}
     <div className="mt-0.5" data-no-select>{selecting ? <SelectBox selected={selected} label={`Select ${t.title}`} onToggle={() => toggleSelect(t.id)} /> : <Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`${t.completed ? 'Reopen' : 'Complete'} ${t.title}`} />}</div>
     <button className="flex-1 min-w-0 text-left" onClick={() => openTask(t.id)} aria-label={`Open ${t.title}`}>

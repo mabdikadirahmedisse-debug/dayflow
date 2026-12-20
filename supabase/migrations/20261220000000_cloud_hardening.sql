@@ -42,6 +42,10 @@ begin
     'budgets','savings_goals','goals','notifications','activity_log']
   loop
     continue when to_regclass('public.' || t) is null;
+    if (select c.relkind from pg_class c where c.oid = ('public.' || t)::regclass) not in ('r', 'p') then
+      problems := problems || format('public.%s exists but is not a table (a view or another kind of object)', t);
+      continue;
+    end if;
     for col in select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = t loop
       if expected_types ? col.column_name and expected_types->>col.column_name <> col.data_type then
         problems := problems || format('public.%s.%s is %s (expected %s)', t, col.column_name, col.data_type, expected_types->>col.column_name);
@@ -107,10 +111,14 @@ drop trigger if exists preferences_guard on public.preferences;
 create trigger preferences_guard before insert or update on public.preferences
   for each row execute function public.dayflow_guard_preferences();
 
-drop policy if exists "own preferences" on public.preferences;
-drop policy if exists "own preferences select" on public.preferences;
-drop policy if exists "own preferences insert" on public.preferences;
-drop policy if exists "own preferences update" on public.preferences;
+-- Every existing policy is replaced, whatever its name: policies are combined with OR, so one leftover
+-- permissive policy (e.g. a dashboard template such as "Enable read access for all users") would let any
+-- user read everyone's rows. Policies hold no data, so dropping them loses nothing.
+do $$ declare pol text; begin
+  for pol in select policyname from pg_policies where schemaname = 'public' and tablename = 'preferences' loop
+    execute format('drop policy %I on public.preferences', pol);
+  end loop;
+end $$;
 create policy "own preferences select" on public.preferences for select to authenticated
   using ((select auth.uid()) = user_id);
 create policy "own preferences insert" on public.preferences for insert to authenticated
@@ -118,8 +126,7 @@ create policy "own preferences insert" on public.preferences for insert to authe
 create policy "own preferences update" on public.preferences for update to authenticated
   using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
-revoke all on table public.preferences from anon;
-revoke all on table public.preferences from authenticated;
+revoke all on table public.preferences from public, anon, authenticated;
 grant select, insert, update on table public.preferences to authenticated;
 
 do $$ begin
@@ -162,13 +169,19 @@ begin
 end $$;
 
 do $$
-declare t text;
+declare t text; pol text;
 begin
   foreach t in array array[
     'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
     'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
     'budgets','savings_goals','goals','notifications','activity_log']
   loop
+    -- Replace every existing policy, whatever its name (see the note at the preferences table).
+    if to_regclass('public.' || t) is not null then
+      for pol in select policyname from pg_policies where schemaname = 'public' and tablename = t loop
+        execute format('drop policy %I on public.%I', pol, t);
+      end loop;
+    end if;
     execute format($f$
       create table if not exists public.%1$I (
         id uuid primary key,
@@ -191,10 +204,6 @@ begin
       create trigger %1$s_guard before insert or update on public.%1$I
         for each row execute function public.dayflow_guard_row();
 
-      drop policy if exists "own rows" on public.%1$I;
-      drop policy if exists "own rows select" on public.%1$I;
-      drop policy if exists "own rows insert" on public.%1$I;
-      drop policy if exists "own rows update" on public.%1$I;
       create policy "own rows select" on public.%1$I for select to authenticated
         using ((select auth.uid()) = user_id);
       create policy "own rows insert" on public.%1$I for insert to authenticated
@@ -202,8 +211,7 @@ begin
       create policy "own rows update" on public.%1$I for update to authenticated
         using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 
-      revoke all on table public.%1$I from anon;
-      revoke all on table public.%1$I from authenticated;
+      revoke all on table public.%1$I from public, anon, authenticated;
       grant select, insert, update on table public.%1$I to authenticated;
     $f$, t);
 
@@ -211,7 +219,7 @@ begin
       execute format('alter table public.%I add constraint %I check (data is null or octet_length(data::text) <= 262144) not valid', t, t || '_data_size');
     end if;
 
-    if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+    if exists (select 1 from pg_publication where pubname = 'supabase_realtime' and not puballtables)
        and not exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
       execute format('alter publication supabase_realtime add table public.%I', t);
     end if;
@@ -229,11 +237,20 @@ drop view if exists public.profiles;
 -- Removes the caller's auth user; ON DELETE CASCADE removes every row they own.
 create or replace function public.delete_my_account() returns void
 language plpgsql security definer set search_path = '' as $$
-declare me uuid := auth.uid();
+declare me uuid := auth.uid(); t text;
 begin
   if me is null then
     raise exception 'not signed in' using errcode = '42501';
   end if;
+  -- Remove the rows explicitly as well: an older or hand-made table may have no ON DELETE CASCADE
+  -- (rows would be left behind) or a restricting foreign key (the account could not be deleted).
+  foreach t in array array[
+    'preferences','tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
+    'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
+    'budgets','savings_goals','goals','notifications','activity_log']
+  loop
+    execute format('delete from public.%I where user_id = $1', t) using me;
+  end loop;
   delete from auth.users where id = me;
 end $$;
 revoke all on function public.delete_my_account() from public, anon;
