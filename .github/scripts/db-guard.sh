@@ -21,8 +21,11 @@ files)
 connection)
   [ -n "${SUPABASE_DB_URL:-}" ] || fail "SUPABASE_DB_URL is missing. Add it as a secret of the supabase-production environment."
   python3 -I - <<'PY' || exit 1
-import os, sys
-from urllib.parse import urlsplit
+import os, re, sys
+from urllib.parse import urlsplit, unquote
+# What libpq accepts as-is inside user and password: letters, digits, - . _ ~ ! * ' ( ) and %XX escapes.
+# Everything else (@ : / ? # % [ ] space …) must be percent-encoded, or the string is split wrongly.
+ENCODED = re.compile(r"^(?:[A-Za-z0-9\-._~!*'()]|%[0-9A-Fa-f]{2})+$")
 def fail(msg):
     print("::error::" + msg); sys.exit(1)
 try:
@@ -30,7 +33,7 @@ try:
     host = (u.hostname or "").lower()
     port = u.port
 except Exception:
-    fail("SUPABASE_DB_URL is not a valid connection URI (value not shown).")
+    fail("SUPABASE_DB_URL is not a valid connection URI. If your password has special characters, percent-encode it (docs/connect-supabase.md, Step 4). Value not shown.")
 if u.scheme not in ("postgres", "postgresql"):
     fail("SUPABASE_DB_URL must start with postgresql:// (value not shown).")
 if "," in u.netloc:
@@ -38,9 +41,13 @@ if "," in u.netloc:
 if not (host.endswith(".supabase.com") or host.endswith(".supabase.co")):
     fail("SUPABASE_DB_URL must point to a *.supabase.com or *.supabase.co host (value not shown).")
 if u.query or u.fragment:
-    fail("SUPABASE_DB_URL must not contain ?options (they could weaken TLS). Use the plain string from Supabase → Connect.")
-if not u.username or u.password is None:
+    fail("SUPABASE_DB_URL contains ? or #. Options are not allowed (they could weaken TLS); if your password contains ? or #, percent-encode it (docs/connect-supabase.md, Step 4).")
+if not u.username or not u.password:
     fail("SUPABASE_DB_URL has no user or password (value not shown).")
+if "@" in u.netloc.rpartition("@")[0] or not ENCODED.match(u.username) or not ENCODED.match(u.password):
+    fail("The password (or user) in SUPABASE_DB_URL has characters that are not percent-encoded. Encode the password as described in docs/connect-supabase.md, Step 4 (value not shown).")
+if not unquote(u.password):
+    fail("SUPABASE_DB_URL has an empty password (value not shown).")
 print(f"connection string ok: host {host}, port {port or 5432}")
 PY
   major=$(psql --version | sed -E 's/[^0-9]*([0-9]+).*/\1/')

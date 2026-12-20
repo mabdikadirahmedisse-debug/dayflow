@@ -167,6 +167,35 @@ describe('guard script (made-up connection strings, no network)', () => {
     expect(r.status).not.toBe(0)
     expect(r.stdout + r.stderr).not.toContain(PW)
   })
+  // A strong random password with special characters, percent-encoded as Step 4 of the guide explains
+  // (Python's quote(safe='') and the browser's encodeURIComponent give these two forms).
+  const RAW = `Zq7!@#$%^&*()-_=+[]{};:,.<>/?|~ x'"\\`
+  const pyEncoded = encodeURIComponent(RAW).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+  const withPw = (pw: string) => `postgresql://postgres.exampleref:${pw}@aws-0-eu-west-1.pooler.supabase.com:5432/postgres`
+  it.runIf(hasPsql).each([
+    ['Python quote(safe="")', pyEncoded],
+    ['browser encodeURIComponent', encodeURIComponent(RAW)],
+  ])('accepts a strong password with special characters encoded by %s, and never prints it', (_l, enc) => {
+    const r = guard(withPw(enc))
+    expect(r.status).toBe(0)
+    expect(r.stdout + r.stderr).not.toContain(enc)
+    expect(r.stdout + r.stderr).not.toContain(RAW)
+  })
+  it.each([
+    ['an unencoded @', 'ab@cd'],
+    ['an unencoded :', 'ab:cd'],
+    ['an unencoded %', 'ab%zz'],
+    ['an unencoded space', 'ab cd'],
+    ['an unencoded #', 'ab#cd'],
+    ['an unencoded ?', 'ab?cd'],
+    ['an unencoded /', 'ab/cd'],
+    ['the whole raw password', RAW],
+  ])('refuses a password with %s, pointing to the guide, without printing it', (_l, pw) => {
+    const r = guard(withPw(pw))
+    expect(r.status).not.toBe(0)
+    expect(r.stdout).toMatch(/percent-encode|not percent-encoded|valid connection URI|exactly one host|supabase\.co/)
+    expect(r.stdout + r.stderr).not.toContain(pw)
+  })
   it.runIf(hasPsql)('never prints the password when the string is accepted', () => {
     const r = guard(good)
     expect(r.stdout + r.stderr).not.toContain(PW)
