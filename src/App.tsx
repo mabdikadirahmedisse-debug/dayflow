@@ -1,8 +1,8 @@
 import { useEffect, lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { useAuth, initAuth } from './lib/auth'
+import { useAuth, initAuth, signOut } from './lib/auth'
 import { usePrefs, useStore } from './lib/store'
-import { startSync } from './lib/sync'
+import { useBootState, bootstrap } from './lib/sync'
 import { startReminders } from './lib/notify'
 import { Layout } from './components/Layout'
 import { ToastHost, ConfirmHost, Spinner } from './components/ui'
@@ -21,7 +21,7 @@ const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then(m => ({ de
 const AssistantPage = lazy(() => import('./pages/AssistantPage').then(m => ({ default: m.AssistantPage })))
 const SearchPage = lazy(() => import('./pages/SearchPage').then(m => ({ default: m.SearchPage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
-import { LoginPage, SignupPage, ForgotPage, ResetPage } from './pages/AuthPages'
+import { LoginPage, SignupPage, ForgotPage, ResetPage, NotConnectedPage } from './pages/AuthPages'
 import { Onboarding } from './pages/Onboarding'
 import { Logo } from './components/Logo'
 
@@ -41,25 +41,42 @@ function Theme() {
 }
 function Engines() {
   useEffect(() => {
-    const a = startSync(), b = startReminders()
+    // Cloud sync is tied to the signed-in session (src/lib/auth.ts), not to a page.
+    const b = startReminders()
     // Warm every page chunk after load so the service worker caches them for offline use.
     const t = setTimeout(() => { for (const f of [() => import('./pages/CalendarPage'), () => import('./pages/HabitsPage'), () => import('./pages/NotesPage'), () => import('./pages/GoalsPage'), () => import('./pages/FinancePage'), () => import('./pages/AnalyticsPage'), () => import('./pages/AssistantPage'), () => import('./pages/SearchPage'), () => import('./pages/SettingsPage')]) f().catch(() => {}) }, 2500)
-    return () => { a(); b(); clearTimeout(t) }
+    return () => { b(); clearTimeout(t) }
   }, []); return null
 }
 
+const Splash = ({ children }: { children?: JSX.Element }) => <div className="h-full flex flex-col gap-6 items-center justify-center p-6 text-center"><Logo />{children ?? <Spinner size={20} />}</div>
+
+/** First sign-in on a device: wait until the account has been downloaded before showing onboarding or
+ *  the app, so a new device can't create duplicate projects or overwrite settings with defaults. */
+function BootGate({ children }: { children: JSX.Element }) {
+  const b = useBootState()
+  if (b.state === 'ready') return children
+  if (b.state === 'loading') return <Splash><div className="flex flex-col items-center gap-3" data-testid="boot-loading"><Spinner size={20} /><p className="text-sm text-ink-400">Loading your account…</p></div></Splash>
+  return <Splash><div className="max-w-sm space-y-4" data-testid="boot-blocked">
+    <p className="text-sm text-ink-300">{b.message}</p>
+    <div className="flex gap-2 justify-center"><button className="btn-primary" onClick={() => { void bootstrap() }}>Try again</button><button className="btn-ghost" onClick={() => { void signOut() }}>Sign out</button></div>
+  </div></Splash>
+}
 function Private({ children }: { children: JSX.Element }) {
   const s = useAuth(); const loc = useLocation(); const onboarded = useStore(st => st.prefs.onboarded)
-  if (s === 'loading') return <div className="h-full flex flex-col gap-6 items-center justify-center"><Logo /><Spinner size={20} /></div>
+  if (s === 'loading') return <Splash />
+  if (s === 'unconfigured') return <NotConnectedPage />
   if (s === 'signedOut') return <Navigate to="/login" replace state={{ from: loc.pathname }} />
-  if (!onboarded && loc.pathname !== '/onboarding') return <Navigate to="/onboarding" replace />
-  return children
+  return <BootGate>{!onboarded && loc.pathname !== '/onboarding' ? <Navigate to="/onboarding" replace /> : children}</BootGate>
 }
 function Public({ children }: { children: JSX.Element }) {
   const s = useAuth()
   if (s === 'loading') return <div className="h-full flex items-center justify-center"><Spinner size={20} /></div>
+  if (s === 'unconfigured') return <NotConnectedPage />
   return s === 'signedIn' ? <Navigate to="/" replace /> : children
 }
+
+function ResetGuard() { return useAuth() === 'unconfigured' ? <NotConnectedPage /> : <ResetPage /> }
 
 export default function App() {
   return <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '') || undefined}><ToastHost><Theme />
@@ -67,7 +84,7 @@ export default function App() {
       <Route path="/login" element={<Public><LoginPage /></Public>} />
       <Route path="/signup" element={<Public><SignupPage /></Public>} />
       <Route path="/forgot" element={<Public><ForgotPage /></Public>} />
-      <Route path="/reset" element={<ResetPage />} />
+      <Route path="/reset" element={<ResetGuard />} />
       <Route path="/onboarding" element={<Private><Onboarding /></Private>} />
       <Route element={<Private><><Engines /><Layout /><QuickAddModal /><TaskDetailModal /><CommandPalette /><EventEditorHost /></></Private>}>
         <Route index element={<Dashboard />} />

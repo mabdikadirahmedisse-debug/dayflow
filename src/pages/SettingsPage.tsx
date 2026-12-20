@@ -2,7 +2,8 @@ import { useState, ReactNode, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Settings, User, Palette, Bell, Shield, Download, Trash2, Clock, LayoutDashboard, Upload, Cloud, Smartphone, KeyRound } from 'lucide-react'
 import { useStore, usePrefs, setPrefs, setProfile, flush } from '../lib/store'
-import { changePassword, deleteAccount, updateLocalAccountName, signOut } from '../lib/auth'
+import { changePassword, deleteAccount, updateLocalAccountName } from '../lib/auth'
+import { signOutFlow } from '../components/SignOut'
 import { CLOUD } from '../lib/supabase'
 import { exportAll, exportTasksCSV, importAll } from '../lib/actions'
 import { notificationSupport, requestPermission } from '../lib/notify'
@@ -63,7 +64,7 @@ export function SettingsPage() {
       </Card>
       <Card icon={<Smartphone size={15} />} title="Install & sync">
         <p className="text-sm text-ink-400">Install DAYFLOW as an app: in Chrome/Edge use <b className="text-ink-200">Install app</b> in the address bar; on iPhone/iPad tap Share → <b className="text-ink-200">Add to Home Screen</b>; on Android use the browser menu → Install app.</p>
-        <div className="flex items-start gap-2 text-sm text-ink-400"><Cloud size={15} className="shrink-0 mt-0.5" /><span>{CLOUD ? <>Cloud sync is on. Status: <b className="text-ink-200">{sync.state}</b>{sync.pending ? ` · ${sync.pending} pending` : ''}. Changes made offline are queued and uploaded automatically.</> : <>Local mode: data lives in this browser and works offline. Cross-device sync needs a free Supabase project — see the README (no payment details required by DAYFLOW).</>}</span></div>
+        <div className="flex items-start gap-2 text-sm text-ink-400"><Cloud size={15} className="shrink-0 mt-0.5" /><span>{CLOUD ? <>Cloud sync is on. Status: <b className="text-ink-200">{sync.state}</b>{sync.pending ? ` · ${sync.pending} pending` : ''}. Changes made offline are queued and uploaded automatically.{sync.lastSync ? ` Last synced ${new Date(sync.lastSync).toLocaleTimeString()}.` : ''}{sync.message && <span className="block mt-1 text-amber-300" data-testid="sync-message">{sync.message}</span>}</> : <>Development mode: data lives in this browser only. The public build always uses cloud accounts with sync.</>}</span></div>
       </Card>
       <Card icon={<Shield size={15} />} title="Privacy & security">
         <label className="flex items-center justify-between text-sm text-ink-200"><span>Hide money amounts by default</span><input type="checkbox" checked={prefs.privacy.hideAmounts} onChange={e => setPrefs({ privacy: { ...prefs.privacy, hideAmounts: e.target.checked } })} /></label>
@@ -90,7 +91,7 @@ export function SettingsPage() {
           const r = await deleteAccount(); if (r.error) toast(r.error, { kind: 'err' }); else { toast('Account deleted'); nav('/signup') }
         }} data-testid="delete-account">Delete account…</button>
       </Card>
-      <button className="btn-ghost w-fit" onClick={async () => { await signOut(); nav('/login') }}>Sign out</button>
+      <button className="btn-ghost w-fit" onClick={async () => { if (await signOutFlow()) nav('/login') }} data-testid="settings-signout">Sign out…</button>
     </div>
   </>
 }

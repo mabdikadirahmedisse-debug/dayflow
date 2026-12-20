@@ -1,7 +1,13 @@
 # Builds DAYFLOW and publishes it to GitHub Pages (free) on every push to main.
-# Optional cloud sync: add repository *variables* (Settings → Secrets and variables → Actions → Variables)
-# named VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY. Both are public by design (protected by row-level security).
-# Never put the Supabase service_role key here.
+#
+# Cloud accounts are REQUIRED for the public site. Add these repository *variables*
+# (Settings → Secrets and variables → Actions → Variables tab):
+#   VITE_SUPABASE_URL       your project URL, e.g. https://<ref>.supabase.co
+#   VITE_SUPABASE_ANON_KEY  the anon / publishable key (public by design; row-level security protects data)
+#   VITE_GOOGLE_SIGN_IN     optional: "true" only after enabling the Google provider in Supabase
+# Without the first two, this workflow stops before building, so the site is never published with
+# device-only accounts. Never put the service_role / sb_secret_ key anywhere in this repository:
+# the build refuses it.
 name: Deploy to GitHub Pages
 
 on:
@@ -27,14 +33,25 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Check Supabase configuration
+        env:
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          missing=0
+          [ -n "$VITE_SUPABASE_URL" ] || { echo "::error::Repository variable VITE_SUPABASE_URL is not set. The public site requires cloud accounts."; missing=1; }
+          [ -n "$VITE_SUPABASE_ANON_KEY" ] || { echo "::error::Repository variable VITE_SUPABASE_ANON_KEY is not set. The public site requires cloud accounts."; missing=1; }
+          exit $missing
       - run: npm ci
       - run: npm test
       - name: Build
         run: npm run build
         env:
           BASE_PATH: /${{ github.event.repository.name }}/
+          DAYFLOW_REQUIRE_CLOUD: '1'
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+          VITE_GOOGLE_SIGN_IN: ${{ vars.VITE_GOOGLE_SIGN_IN }}
       # GitHub Pages has no SPA rewrites: serve the app for unknown paths so deep links and refreshes work.
       - run: cp dist/index.html dist/404.html
       - uses: actions/configure-pages@v5

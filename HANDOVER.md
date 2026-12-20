@@ -12,6 +12,38 @@ _This file contains no passwords, keys or tokens. Never add any._
 
 ---
 
+## Update 2026-12-20: cloud accounts and sync hardening (branch `claude/cloud-auth-sync`, not merged)
+
+This update overrides anything below that disagrees with it.
+
+- **Accounts:** cloud accounts are now mandatory. Device-only accounts exist only in development and tests
+  (`npm run dev` or `VITE_ALLOW_LOCAL_MODE=true`). A build without valid Supabase settings shows a
+  "temporarily unavailable" screen and never falls back to device-only accounts. The deploy workflow refuses
+  to build without the variables, and every build refuses secret keys.
+- **Database:** `supabase/migrations/20261220000000_cloud_hardening.sql` replaces `supabase/schema.sql`. The old
+  v1 file is kept only as a test fixture. Status in the real Supabase project: **unknown, and nothing has been
+  run**. `supabase/checks/verify.sql` is a read-only status check.
+- **Sync fixes:**
+  - newest edit wins, enforced by the database
+  - future timestamps clamped
+  - a 2-minute pull overlap
+  - timestamps compared as instants
+  - no resurrection of pending deletes
+  - the first sign-in on a device downloads the account before onboarding
+  - the settings and profile name share one timestamp
+  - oversized records are held on the device
+  - realtime is filtered by user
+  - sign-out affects this device only, with an optional "remove data from this device"
+- **Tests:**
+  - `npm test`: unit tests, including multi-device simulations
+  - `npm run test:db`: the migration in a throwaway local PostgreSQL with a Supabase stand-in
+  - `tests/e2e.cjs`: the browser clock is now pinned to 2026-12-19, so the suite no longer depends on the date
+  - `tests/e2e-config.cjs`: checks the unconfigured and cloud builds
+- **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
+  Google, realtime, `delete_my_account` permissions on Supabase, real network sync).
+
+---
+
 ## 1. What DAYFLOW is
 
 DAYFLOW is a **free, all-in-one personal productivity web app**. Its tagline is *"Your entire life, organized in one place."*
@@ -323,7 +355,7 @@ Repository: **https://github.com/mabdikadirahmedisse-debug/dayflow** — public,
 .github/workflows/deploy.yml   CI: npm ci → npm test → build (BASE_PATH=/<repo>/) → 404.html → deploy to Pages
 public/                        icon.svg, icon-192.png, icon-512.png, icon-maskable-512.png,
                                apple-touch-icon.png, manifest.webmanifest, sw.js (service worker)
-supabase/schema.sql            Full database schema with RLS (run once in the Supabase SQL editor)
+supabase/migrations/           Database setup (run 20261220000000_cloud_hardening.sql); supabase/checks/verify.sql is read-only
 src/main.tsx                   Entry; registers the service worker in production builds
 src/App.tsx                    Routes (lazy-loaded pages), theme, background engines (sync, reminders)
 src/index.css                  Tailwind layers + design tokens (CSS variables)
@@ -412,7 +444,7 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
 **Remaining, in order:**
 
 1. The owner creates a free Supabase project at https://supabase.com: Free plan, no card. **The database password stays with the owner. Never paste it into chat or code.**
-2. Run `supabase/schema.sql` in the Supabase **SQL Editor**.
+2. Run `supabase/migrations/20261220000000_cloud_hardening.sql` in the Supabase **SQL Editor** (see the 2026-12-20 update).
 3. Get the **Project URL** and the **anon public key** from Project Settings → API. Never use the **service_role** key anywhere in this project.
 4. In GitHub, open Settings → Secrets and variables → Actions → **Variables** tab, and add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Re-run the deploy workflow.
 5. In Supabase, open Authentication → URL Configuration:

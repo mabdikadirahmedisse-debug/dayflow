@@ -1,5 +1,8 @@
 // End-to-end workflow test. Run `npm run build && npm run preview` (port 4173), then `npm run e2e`.
-// Note: assertions on concrete dates assume the reference date 2026-12-19 used when this suite was written.
+// Dates: the browser clock starts at the suite's reference date (2026-12-19, local noon) and then runs
+// normally, so date assertions give the same result on any day the suite is run.
+// The app must be built with VITE_ALLOW_LOCAL_MODE=true (device-only test accounts).
+const REF_TIME = new Date(2026, 11, 19, 12, 0, 0)
 const { chromium, devices } = require('playwright')
 const URL = process.env.DAYFLOW_URL || 'http://localhost:4173'
 const SHOT = (process.env.SHOT_DIR || require('os').tmpdir()) + '/'
@@ -9,6 +12,7 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
 ;(async () => {
   const b = await chromium.launch()
   const ctx = await b.newContext({ viewport: { width: 1360, height: 900 } })
+  await ctx.clock.install({ time: REF_TIME })
   const p = await ctx.newPage(); p.setDefaultTimeout(8000); const errors = []
   p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   const step = async (name, fn) => { console.log('•', name); try { await fn() } catch (e) { fail++; console.log('  ✗ THREW', e.message.split('\n')[0]); await p.screenshot({ path: SHOT + 'fail-' + name.replace(/\W+/g, '_') + '.png' }) } }
@@ -102,7 +106,8 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     await p.click('button:has-text("List")')
   })
   await step('filters and labels', async () => {
-    await p.goto(URL + '/filters'); await p.click('[data-testid=new-filter]'); await p.fill('[data-testid=filter-name]', 'Important'); await p.fill('[data-testid=filter-query]', '(p1 | p2) & !completed')
+    await p.goto(URL + '/filters'); await p.click('[data-testid=new-filter]'); await p.fill('[data-testid=filter-name]', 'Important'); await p.click('[data-testid=filter-query]'); await p.keyboard.type('(p1 | p2) & !completed', { delay: 25 })
+    ok(await p.inputValue('[data-testid=filter-name]') === 'Important' && await p.inputValue('[data-testid=filter-query]') === '(p1 | p2) & !completed', 'typing in a dialog\'s second field stays in that field')
     await p.click('[data-testid=filter-save]'); await p.click('text=Important'); ok(await p.locator('text=Study mathematics').first().isVisible(), 'saved filter returns matching task')
     await p.goto(URL + '/filters'); await p.click('[data-testid=new-label]'); await p.fill('[data-testid=label-name]', 'waiting'); await p.click('[data-testid=label-save]')
     ok((await data(p)).labels.some(l => l.name === 'waiting'), 'label created')
@@ -165,7 +170,7 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     ok((await data(p)).tasks.some(t => t.title === 'Offline task'), 'task created offline'); await ctx.setOffline(false)
   })
   await step('mobile layout', async () => {
-    const m = await b.newContext({ ...devices['iPhone 13'] }); const mp = await m.newPage()
+    const m = await b.newContext({ ...devices['iPhone 13'] }); await m.clock.install({ time: REF_TIME }); const mp = await m.newPage()
     const state = await p.evaluate(() => JSON.stringify(localStorage)); await mp.goto(URL + '/login'); await mp.evaluate(s => { const o = JSON.parse(s); for (const k in o) localStorage.setItem(k, o[k]) }, state)
     await mp.goto(URL + '/today'); await mp.waitForTimeout(300)
     ok(await mp.locator('[data-testid=mobile-add]').isVisible(), 'mobile bottom nav visible'); await mp.screenshot({ path: SHOT + 'mobile-today.png' })

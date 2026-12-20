@@ -1,18 +1,27 @@
 import { useEffect, useState } from 'react'
-import { supabase, CLOUD } from './supabase'
+import { supabase, CLOUD, LOCAL_MODE } from './supabase'
 import { Profile } from './types'
 import { uid, nowISO } from './util'
-import { loadUser, unloadUser, wipeUserData, getState } from './store'
+import { loadUser, unloadUser, wipeUserData, getState, flush } from './store'
+import { kv } from './kv'
+import { startSync, stopSync, syncNow } from './sync'
 
 /**
- * Two modes:
- *  - cloud: Supabase Auth (email+password, verification, reset, Google OAuth if enabled in the user's Supabase project)
- *  - local: account stored on this device only. Password is hashed with PBKDF2 (WebCrypto). No email features.
+ * Accounts.
+ *  - cloud (the public build): Supabase Auth — email + password, email verification, password reset,
+ *    Google sign-in if enabled in the Supabase project. Required: there is no fallback.
+ *  - local: device-only accounts (PBKDF2-hashed password) for development and automated tests only.
+ *    Enabled solely by `npm run dev` or VITE_ALLOW_LOCAL_MODE=true; see src/lib/config.ts.
+ *  - unconfigured: a build without a valid Supabase configuration. No sign-up or sign-in is offered.
+ *
+ * Email links use Supabase's default (implicit) flow rather than PKCE on purpose: PKCE links only
+ * work in the same browser that requested them, and people often open verification emails on
+ * another device or in a mail app's built-in browser.
  */
 interface LocalAccount { id: string; email: string; name: string; salt: string; hash: string; createdAt: string }
 const ACC = 'dayflow:accounts', SES = 'dayflow:session'
-const accounts = (): LocalAccount[] => { try { return JSON.parse(localStorage.getItem(ACC) ?? '[]') } catch { return [] } }
-const saveAccounts = (a: LocalAccount[]) => localStorage.setItem(ACC, JSON.stringify(a))
+const accounts = (): LocalAccount[] => { try { return JSON.parse(kv.get(ACC) ?? '[]') } catch { return [] } }
+const saveAccounts = (a: LocalAccount[]) => kv.set(ACC, JSON.stringify(a))
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b instanceof Uint8Array ? b : new Uint8Array(b))))
 async function hashPw(pw: string, salt: string) {
   const k = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits'])
@@ -25,7 +34,7 @@ export function validatePassword(pw: string): string | null {
 }
 export const validEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(e.trim())
 
-type AuthStatus = 'loading' | 'signedOut' | 'signedIn'
+type AuthStatus = 'loading' | 'signedOut' | 'signedIn' | 'unconfigured'
 let status: AuthStatus = 'loading'
 const subs = new Set<() => void>()
 const set = (s: AuthStatus) => { status = s; subs.forEach(f => f()) }
@@ -37,21 +46,30 @@ export function useAuth() {
 
 export async function initAuth() {
   if (CLOUD && supabase) {
-    const { data } = await supabase.auth.getSession()
-    if (data.session) enterCloud(data.session.user); else set('signedOut')
     supabase.auth.onAuthStateChange((_e, session) => {
       if (session && getState().userId !== session.user.id) enterCloud(session.user)
-      if (!session && status === 'signedIn') { unloadUser(); set('signedOut') }
+      if (!session && status === 'signedIn') leaveSession()
     })
-  } else {
-    const id = localStorage.getItem(SES); const a = accounts().find(x => x.id === id)
-    if (a) { loadUser(a.id, { id: a.id, email: a.email, name: a.name, createdAt: a.createdAt }); set('signedIn') } else set('signedOut')
-  }
+    const { data } = await supabase.auth.getSession()
+    if (data.session) { if (getState().userId !== data.session.user.id) enterCloud(data.session.user) } else if (status === 'loading') set('signedOut')
+  } else if (LOCAL_MODE) {
+    const id = kv.get(SES); const a = accounts().find(x => x.id === id)
+    if (a) enterLocal(a); else set('signedOut')
+  } else set('unconfigured')
 }
+/** Opens a user's session: loads their data on this device, then starts cloud sync. Each user's
+ *  data lives under its own storage keys, so switching accounts never mixes data. */
 function enterCloud(u: { id: string; email?: string; created_at: string; user_metadata?: Record<string, unknown> }) {
+  stopSync()
   loadUser(u.id, { id: u.id, email: u.email ?? '', name: String(u.user_metadata?.name ?? u.email?.split('@')[0] ?? ''), createdAt: u.created_at })
-  set('signedIn')
+  startSync(); set('signedIn')
 }
+function enterLocal(a: LocalAccount) {
+  stopSync()
+  loadUser(a.id, { id: a.id, email: a.email, name: a.name, createdAt: a.createdAt })
+  startSync(); set('signedIn')
+}
+function leaveSession() { stopSync(); unloadUser(); set('signedOut') }
 
 export async function signUp(email: string, password: string, name: string): Promise<{ error?: string; needsVerification?: boolean }> {
   email = email.trim().toLowerCase()
@@ -62,27 +80,51 @@ export async function signUp(email: string, password: string, name: string): Pro
     if (error) return { error: error.message }
     return { needsVerification: !data.session }
   }
+  if (!LOCAL_MODE) return { error: NOT_CONNECTED }
   const all = accounts(); if (all.some(a => a.email === email)) return { error: 'An account with this email already exists on this device.' }
   const salt = b64(crypto.getRandomValues(new Uint8Array(16)))
   const acc: LocalAccount = { id: uid(), email, name: name.trim(), salt, hash: await hashPw(password, salt), createdAt: nowISO() }
-  saveAccounts([...all, acc]); localStorage.setItem(SES, acc.id)
-  loadUser(acc.id, { id: acc.id, email, name: acc.name, createdAt: acc.createdAt }); set('signedIn'); return {}
+  saveAccounts([...all, acc]); kv.set(SES, acc.id)
+  enterLocal(acc); return {}
 }
 export async function signIn(email: string, password: string): Promise<{ error?: string }> {
   email = email.trim().toLowerCase()
-  if (CLOUD && supabase) { const { error } = await supabase.auth.signInWithPassword({ email, password }); return error ? { error: error.message } : {} }
+  if (CLOUD && supabase) {
+    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    if (!error) return {}
+    if (/email not confirmed/i.test(error.message)) return { error: 'Please confirm your email first: open the link we sent you. You can request a new link from the sign-up page.' }
+    if (/invalid login credentials/i.test(error.message)) return { error: 'Email or password is incorrect.' }
+    return { error: error.message }
+  }
+  if (!LOCAL_MODE) return { error: NOT_CONNECTED }
   const a = accounts().find(x => x.email === email)
   if (!a || (await hashPw(password, a.salt)) !== a.hash) return { error: 'Email or password is incorrect.' }
-  localStorage.setItem(SES, a.id); loadUser(a.id, { id: a.id, email: a.email, name: a.name, createdAt: a.createdAt }); set('signedIn'); return {}
+  kv.set(SES, a.id); enterLocal(a); return {}
 }
 export async function signInWithGoogle(): Promise<{ error?: string }> {
   if (!supabase) return { error: 'Google sign-in needs cloud mode (a Supabase project with the Google provider enabled).' }
   const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + import.meta.env.BASE_URL } })
   return error ? { error: error.message } : {}
 }
-export async function signOut() {
-  if (supabase) await supabase.auth.signOut()
-  localStorage.removeItem(SES); unloadUser(); set('signedOut')
+const NOT_CONNECTED = 'DAYFLOW isn’t connected to its account service. Please try again later.'
+
+/** Changes on this device that the cloud doesn't have yet. */
+export const unsyncedChanges = () => (CLOUD ? getState().outbox.length : 0)
+/** Tries to upload pending changes (e.g. right before signing out). Resolves with what is still pending. */
+export async function uploadPending(): Promise<number> { if (CLOUD && getState().outbox.length) await syncNow(); return unsyncedChanges() }
+
+/**
+ * Signs out of this device only (other devices stay signed in).
+ * removeLocalData: also erase this account's copy on this device (shared computers). Changes not yet
+ * uploaded are lost in that case, so the UI asks first.
+ */
+export async function signOut(opts: { removeLocalData?: boolean } = {}) {
+  const id = getState().userId
+  stopSync(); flush()
+  if (supabase) await supabase.auth.signOut({ scope: 'local' })
+  kv.remove(SES); unloadUser()
+  if (opts.removeLocalData && id) wipeUserData(id)
+  set('signedOut')
 }
 export async function requestPasswordReset(email: string): Promise<{ error?: string }> {
   if (!supabase) return { error: 'local' }
@@ -103,13 +145,13 @@ export async function setNewPasswordFromLink(next: string): Promise<{ error?: st
 export function updateLocalAccountName(name: string) { const all = accounts(); const a = all.find(x => x.id === getState().userId); if (a) { a.name = name; saveAccounts(all) } }
 export async function resendVerification(email: string) { if (supabase) await supabase.auth.resend({ type: 'signup', email }) }
 
-/** Deletes the account and every record. Cloud: calls the delete_my_account() SQL function (see supabase/schema.sql). */
+/** Deletes the account and every record. Cloud: calls the delete_my_account() SQL function (see supabase/migrations/). */
 export async function deleteAccount(): Promise<{ error?: string }> {
   const id = getState().userId; if (!id) return { error: 'Not signed in.' }
   if (supabase) { const { error } = await supabase.rpc('delete_my_account'); if (error) return { error: error.message } }
   else saveAccounts(accounts().filter(a => a.id !== id))
-  unloadUser(); wipeUserData(id); localStorage.removeItem(SES)
-  if (supabase) await supabase.auth.signOut()
+  stopSync(); unloadUser(); wipeUserData(id); kv.remove(SES)
+  if (supabase) await supabase.auth.signOut({ scope: 'local' })
   set('signedOut'); return {}
 }
 export function profileFromState(): Profile | null { return getState().profile }

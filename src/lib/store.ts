@@ -1,6 +1,8 @@
 import { useSyncExternalStore, useRef } from 'react'
 import { COLLECTIONS, CollectionMap, CollectionName, DataState, Prefs, Profile } from './types'
 import { nowISO, uid } from './util'
+import { kv } from './kv'
+import { mergeRows, PendingInfo, shouldApplyRemotePrefs, toISO } from './syncCore'
 
 /**
  * Local-first store. Every mutation:
@@ -37,10 +39,10 @@ function persist() {
 export function flush() {
   if (!state.userId) return
   try {
-    localStorage.setItem(key('data'), JSON.stringify(state.data))
-    localStorage.setItem(key('prefs'), JSON.stringify({ prefs: state.prefs, updatedAt: state.prefsUpdatedAt }))
-    localStorage.setItem(key('outbox'), JSON.stringify(state.outbox))
-    if (state.profile) localStorage.setItem(key('profile'), JSON.stringify(state.profile))
+    kv.set(key('data'), JSON.stringify(state.data))
+    kv.set(key('prefs'), JSON.stringify({ prefs: state.prefs, updatedAt: state.prefsUpdatedAt }))
+    kv.set(key('outbox'), JSON.stringify(state.outbox))
+    if (state.profile) kv.set(key('profile'), JSON.stringify(state.profile))
     storageError = null
   } catch (e) {
     storageError = 'This browser refused to save more data (storage full). Recent changes are kept in memory only. Export your data or free space.'
@@ -53,7 +55,7 @@ if (typeof window !== 'undefined') window.addEventListener('beforeunload', () =>
 
 export function loadUser(userId: string, profile: Profile) {
   state = { ...state, userId }
-  const read = <T,>(k: string, d: T): T => { try { const v = localStorage.getItem(key(k)); return v ? JSON.parse(v) as T : d } catch { return d } }
+  const read = <T,>(k: string, d: T): T => { try { const v = kv.get(key(k)); return v ? JSON.parse(v) as T : d } catch { return d } }
   const data = { ...emptyData(), ...read<Partial<DataState>>('data', {}) } as DataState
   const p = read<{ prefs: Prefs; updatedAt: string } | null>('prefs', null)
   state = { userId, data, prefs: { ...defaultPrefs(), ...(p?.prefs ?? {}) }, prefsUpdatedAt: p?.updatedAt ?? '', profile: read('profile', profile) ?? profile, outbox: read('outbox', []), loaded: true }
@@ -61,7 +63,8 @@ export function loadUser(userId: string, profile: Profile) {
   undoStack.length = 0; emit()
 }
 export function unloadUser() { if (saveTimer) { clearTimeout(saveTimer); flush() } state = { userId: null, data: emptyData(), prefs: defaultPrefs(), profile: null, outbox: [], loaded: false, prefsUpdatedAt: '' }; emit() }
-export function wipeUserData(userId: string) { for (const k of ['data', 'prefs', 'outbox', 'profile', 'sync', 'fired']) localStorage.removeItem(`dayflow:${userId}:${k}`) }
+/** Removes everything this device stores for a user (used by account deletion and "sign out and remove data"). */
+export function wipeUserData(userId: string) { for (const k of ['data', 'prefs', 'outbox', 'profile', 'sync', 'fired']) kv.remove(`dayflow:${userId}:${k}`) }
 
 // Cross-tab sync on the same device
 if (typeof window !== 'undefined') window.addEventListener('storage', e => {
@@ -141,31 +144,36 @@ export function setPrefs(patch: Partial<Prefs>) {
   state = { ...state, prefs: { ...state.prefs, ...patch }, prefsUpdatedAt: nowISO(), outbox: [...state.outbox.filter(o => o.col !== 'prefs'), { col: 'prefs', id: 'prefs', deleted: false, ts: nowISO() }] }
   persist(); emit()
 }
-export function setProfile(patch: Partial<Profile>) { if (!state.profile) return; state = { ...state, profile: { ...state.profile, ...patch }, outbox: [...state.outbox.filter(o => o.col !== 'prefs'), { col: 'prefs', id: 'prefs', deleted: false, ts: nowISO() }] }; persist(); emit() }
+// The profile name is stored with the settings row, so it shares the settings timestamp (newest wins).
+export function setProfile(patch: Partial<Profile>) { if (!state.profile) return; state = { ...state, profile: { ...state.profile, ...patch }, prefsUpdatedAt: nowISO(), outbox: [...state.outbox.filter(o => o.col !== 'prefs'), { col: 'prefs', id: 'prefs', deleted: false, ts: nowISO() }] }; persist(); emit() }
 
 // ---- Sync-engine hooks (used by sync.ts) ----
 export function takeOutbox(): OutboxItem[] { return state.outbox }
 export function ackOutbox(items: OutboxItem[]) {
   state = { ...state, outbox: state.outbox.filter(o => !items.some(i => i.col === o.col && i.id === o.id && i.ts === o.ts)) }; persist(); emit()
 }
-/** Merge remote rows (last-write-wins by updatedAt). Local pending edits newer than remote win. */
+/** Merge server rows into a collection. Rules (newest edit wins, no resurrection of pending
+ *  deletes, pending local edits kept unless the server is newer) live in syncCore.mergeRows. */
 export function mergeRemote(col: CollectionName, rows: { id: string; data: Record<string, unknown> | null; deleted: boolean; updated_at: string }[]) {
   if (!rows.length) return
-  const arr = [...state.data[col]] as unknown as { id: string; updatedAt: string }[]
-  const pending = new Set(state.outbox.filter(o => o.col === col).map(o => o.id))
-  for (const r of rows) {
-    const i = arr.findIndex(x => x.id === r.id)
-    const local = i >= 0 ? arr[i] : null
-    if (pending.has(r.id) && local && local.updatedAt >= r.updated_at) continue
-    if (r.deleted) { if (i >= 0) arr.splice(i, 1); continue }
-    if (local && local.updatedAt > r.updated_at) continue
-    const item = { ...(r.data ?? {}), id: r.id } as unknown as { id: string; updatedAt: string }
-    if (i >= 0) arr[i] = item; else arr.push(item)
-  }
-  state = { ...state, data: { ...state.data, [col]: arr } }; persist(); emit()
+  const pending = new Map<string, PendingInfo>(state.outbox.filter(o => o.col === col).map(o => [o.id, { deleted: o.deleted, ts: o.ts }]))
+  const cur = state.data[col] as unknown as { id: string; updatedAt: string }[]
+  const { next, superseded } = mergeRows(cur, rows, pending)
+  if (next === cur && !superseded.length) return
+  const lost = new Set(superseded)
+  state = { ...state, data: { ...state.data, [col]: next }, outbox: lost.size ? state.outbox.filter(o => !(o.col === col && lost.has(o.id))) : state.outbox }
+  persist(); emit()
 }
 export function mergeRemotePrefs(prefs: Prefs | null, profileName: string | null, updatedAt: string) {
-  if (prefs && updatedAt > state.prefsUpdatedAt && !state.outbox.some(o => o.col === 'prefs')) state = { ...state, prefs: { ...defaultPrefs(), ...prefs }, prefsUpdatedAt: updatedAt }
-  if (profileName && state.profile && !state.outbox.some(o => o.col === 'prefs')) state = { ...state, profile: { ...state.profile, name: profileName } }
+  if (!prefs) return
+  const pending = state.outbox.some(o => o.col === 'prefs')
+  if (!shouldApplyRemotePrefs(updatedAt, state.prefsUpdatedAt, pending)) return
+  state = {
+    ...state,
+    prefs: { ...defaultPrefs(), ...prefs },
+    prefsUpdatedAt: toISO(updatedAt),
+    profile: state.profile && profileName ? { ...state.profile, name: profileName } : state.profile,
+    outbox: pending ? state.outbox.filter(o => o.col !== 'prefs') : state.outbox,
+  }
   persist(); emit()
 }

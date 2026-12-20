@@ -10,14 +10,18 @@ export const PRIORITY_LABEL: Record<Priority, string> = { 1: 'Priority 1 — Urg
 
 export function Modal({ open, onClose, title, children, wide, footer, label }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean | 'xl'; footer?: ReactNode; label?: string }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Callers usually pass an inline onClose, which is a new function on every render. Reading it through
+  // a ref keeps the effect below from re-running on each keystroke, which used to move the focus back
+  // to the first field (typing in a dialog's second field jumped into the first one).
+  const closeRef = useRef(onClose); closeRef.current = onClose
   useEffect(() => {
     if (!open) return
     const prev = document.activeElement as HTMLElement | null
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeRef.current() } }
     window.addEventListener('keydown', k)
-    setTimeout(() => { const el = ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,select,button:not([data-close])'); el?.focus() }, 20)
-    return () => { window.removeEventListener('keydown', k); prev?.focus?.() }
-  }, [open, onClose])
+    const t = setTimeout(() => { if (ref.current?.contains(document.activeElement)) return; const el = ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,select,button:not([data-close])'); el?.focus() }, 20)
+    return () => { clearTimeout(t); window.removeEventListener('keydown', k); prev?.focus?.() }
+  }, [open])
   if (!open) return null
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6 anim-fade" role="dialog" aria-modal="true" aria-label={label ?? (typeof title === 'string' ? title : undefined)}>

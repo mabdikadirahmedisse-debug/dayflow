@@ -5,7 +5,7 @@ import { useData, useStore, storageError } from '../lib/store'
 import { useToday, projectProgress } from '../lib/selectors'
 import { openQuickAdd, setPalette } from '../lib/ui'
 import { useSyncStatus, syncNow } from '../lib/sync'
-import { signOut } from '../lib/auth'
+import { signOutFlow } from './SignOut'
 import { renameFolder, deleteFolder, createFolder, markAllRead, clearNotifications } from '../lib/actions'
 import { cx } from '../lib/util'
 import { ProjectEditor } from './ProjectEditor'
@@ -88,7 +88,7 @@ function Sidebar({ onNav }: { onNav?: () => void }) {
         <span className="h-7 w-7 shrink-0 rounded-full bg-ink-700 flex items-center justify-center text-xs font-semibold text-ink-100">{(profile?.name || profile?.email || '?').slice(0, 1).toUpperCase()}</span>
         <span className="min-w-0"><span className="block text-[13px] text-ink-100 truncate">{profile?.name || 'Your profile'}</span><span className="block text-[11px] text-ink-500 truncate">Settings</span></span>
       </NavLink>
-      <button className="btn-icon" onClick={async () => { if (await confirmDialog({ title: 'Sign out?', confirm: 'Sign out' })) { await signOut(); nav('/login') } }} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>
+      <button className="btn-icon" onClick={async () => { if (await signOutFlow()) nav('/login') }} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>
     </div>
     {editor && <ProjectEditor onClose={() => setEditor(false)} onCreated={p => { nav(`/project/${p.id}`); onNav?.() }} />}
   </nav>
