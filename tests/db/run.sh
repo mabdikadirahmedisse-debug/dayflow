@@ -18,7 +18,7 @@ run() { # db, files...
   local db=$1; shift
   for f in "$@"; do "${PSQL[@]}" -d "$db" -f "$f" 2>&1 | sed -n 's/^.*NOTICE:  \(ok - \)/\1/p; /ERROR\|FAIL/p'; [ "${PIPESTATUS[0]}" = 0 ] || { echo "✗ failed in $(basename "$f") ($db)"; exit 1; }; done
 }
-cp "$ROOT"/tests/db/*.sql "$ROOT/tests/db/fixtures/schema-v1.sql" "$MIG" "$TMP/"; chmod a+r "$TMP"/*.sql
+cp "$ROOT"/tests/db/*.sql "$ROOT"/tests/db/fixtures/*.sql "$MIG" "$TMP/"; chmod a+r "$TMP"/*.sql
 S="$TMP/supabase-stub.sql" H="$TMP/helpers.sql" M="$TMP/$(basename "$MIG")"
 
 echo "• Scenario 1: existing v1 schema with data → migration (twice) → checks"
@@ -35,4 +35,22 @@ run upgrade "$TMP/assertions.sql"
 echo "• Scenario 2: empty project → migration only → checks"
 "${PSQL[@]}" -d postgres -c 'create database fresh'
 run fresh "$S" "$H" "$M" "$TMP/assertions.sql"
+echo "• Scenario 3: tables missing DAYFLOW columns (with data) → migration → checks"
+"${PSQL[@]}" -d postgres -c 'create database partial'
+run partial "$S" "$H" "$TMP/legacy-partial.sql" "$M"
+"${PSQL[@]}" -d partial -At -c "select (select count(*) from information_schema.columns where table_schema='public' and table_name='tasks' and column_name in ('deleted','updated_at','synced_at')) = 3 and (select data->>'title' from public.tasks where id='11111111-0000-0000-0000-0000000000aa') = 'legacy row' and (select count(*) from information_schema.columns where table_schema='public' and table_name='preferences' and column_name in ('prefs','display_name','updated_at')) = 3" | grep -qx t \
+  && echo "ok - missing columns added; the existing row is kept" || { echo "FAIL: partial-table upgrade"; exit 1; }
+run partial "$TMP/assertions.sql"
+
+echo "• Scenario 4: incompatible existing table → migration must stop and change nothing"
+"${PSQL[@]}" -d postgres -c 'create database incompatible'
+run incompatible "$S" "$H" "$TMP/legacy-incompatible.sql"
+before=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+if out=$("${PSQL[@]}" -d incompatible -f "$M" 2>&1); then echo "FAIL: migration ran on an incompatible table"; exit 1; fi
+echo "$out" | grep -q "DAYFLOW migration stopped before changing anything: public.tasks.id is text (expected uuid); public.tasks has no user_id column" \
+  && echo "ok - stopped with a clear message naming the problems" || { echo "FAIL: unexpected error: $out"; exit 1; }
+after=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+kept=$("${PSQL[@]}" -d incompatible -At -c "select title from public.tasks where id='t1'")
+pol=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_policies")
+[ "$before" = "$after" ] && [ "$kept" = "keep me" ] && [ "$pol" = 0 ] && echo "ok - nothing was created, changed or removed" || { echo "FAIL: database changed ($before→$after, '$kept', $pol policies)"; exit 1; }
 echo "✓ database tests passed"

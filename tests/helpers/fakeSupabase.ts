@@ -25,6 +25,8 @@ export class FakeServer {
   /** Make the next request fail with this message (after optionally applying the write). */
   failNext: { message: string; afterApply?: boolean } | null = null
   requests = 0
+  /** Number of rows in each upsert request (to check request sizes). */
+  batches: number[] = []
 
   table(name: string) { let t = this.tables.get(name); if (!t) { t = new Map(); this.tables.set(name, t) } return t }
   private stamp() { return this.now + ++this.seq } // strictly increasing synced_at
@@ -32,6 +34,7 @@ export class FakeServer {
 
   upsert(user: string, name: string, rows: { id: string; user_id: string; data: Record<string, unknown> | null; deleted: boolean; updated_at: string }[]) {
     const t = this.table(name)
+    this.batches.push(rows.length)
     for (const r of rows) if (r.user_id !== user || (t.get(r.id) && t.get(r.id)!.user_id !== user)) return { error: { message: `new row violates row-level security policy for table "${name}"` } }
     for (const r of rows) {
       const old = t.get(r.id)

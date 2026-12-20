@@ -12,7 +12,7 @@ import { WD_LONG, todayIn } from '../lib/dates'
 import { PageHeader, Field, confirmDialog, toast, Segmented } from '../components/ui'
 import { TIMEZONES } from '../components/EventEditor'
 import { CURRENCIES } from './FinancePage'
-import { useSyncStatus } from '../lib/sync'
+import { useSyncStatus, getFailed, retryFailed } from '../lib/sync'
 
 function Card({ icon, title, children, id }: { icon: ReactNode; title: string; children: ReactNode; id?: string }) {
   return <section id={id} className="card p-5 md:p-6"><h2 className="flex items-center gap-2 text-sm font-semibold text-ink-50 mb-5">{icon}{title}</h2><div className="space-y-4">{children}</div></section>
@@ -21,6 +21,7 @@ const ACCENTS = [{ v: 'ivory', l: 'Ivory', c: '#ece5d6' }, { v: 'gold', l: 'Gold
 
 export function SettingsPage() {
   const prefs = usePrefs(); const profile = useStore(s => s.profile); const nav = useNavigate(); const sync = useSyncStatus()
+  const failed = CLOUD ? getFailed() : []; const [retrying, setRetrying] = useState(false)
   const [name, setName] = useState(profile?.name ?? '')
   const [pw, setPw] = useState({ cur: '', next: '' }); const [pwMsg, setPwMsg] = useState<{ ok: boolean; t: string } | null>(null)
   const [perm, setPerm] = useState(notificationSupport())
@@ -65,14 +66,19 @@ export function SettingsPage() {
       <Card icon={<Smartphone size={15} />} title="Install & sync">
         <p className="text-sm text-ink-400">Install DAYFLOW as an app: in Chrome/Edge use <b className="text-ink-200">Install app</b> in the address bar; on iPhone/iPad tap Share → <b className="text-ink-200">Add to Home Screen</b>; on Android use the browser menu → Install app.</p>
         <div className="flex items-start gap-2 text-sm text-ink-400"><Cloud size={15} className="shrink-0 mt-0.5" /><span>{CLOUD ? <>Cloud sync is on. Status: <b className="text-ink-200">{sync.state}</b>{sync.pending ? ` · ${sync.pending} pending` : ''}. Changes made offline are queued and uploaded automatically.{sync.lastSync ? ` Last synced ${new Date(sync.lastSync).toLocaleTimeString()}.` : ''}{sync.message && <span className="block mt-1 text-amber-300" data-testid="sync-message">{sync.message}</span>}</> : <>Development mode: data lives in this browser only. The public build always uses cloud accounts with sync.</>}</span></div>
+        {CLOUD && failed.length > 0 && <div className="rounded-lg border border-amber-400/30 p-3 text-sm text-ink-300" data-testid="sync-failed">
+          <p><b className="text-ink-100">{failed.length} change{failed.length === 1 ? '' : 's'} couldn't be saved to the cloud.</b> They are kept on this device and nothing was deleted.</p>
+          <ul className="mt-2 space-y-1 text-xs text-ink-400">{failed.slice(0, 5).map(f => <li key={f.col + f.id}>{f.deleted ? 'Delete' : 'Edit'} in {f.col}: {f.error}</li>)}{failed.length > 5 && <li>…and {failed.length - 5} more</li>}</ul>
+          <button className="btn-outline !h-8 mt-2" data-testid="sync-retry" disabled={retrying} onClick={async () => { setRetrying(true); const ok = await retryFailed(); setRetrying(false); toast(ok && getFailed().length === 0 ? 'All changes synced' : 'Some changes still could not be saved', { kind: ok && getFailed().length === 0 ? 'ok' : 'err' }) }}>{retrying ? 'Retrying…' : 'Retry'}</button>
+        </div>}
       </Card>
       <Card icon={<Shield size={15} />} title="Privacy & security">
         <label className="flex items-center justify-between text-sm text-ink-200"><span>Hide money amounts by default</span><input type="checkbox" checked={prefs.privacy.hideAmounts} onChange={e => setPrefs({ privacy: { ...prefs.privacy, hideAmounts: e.target.checked } })} /></label>
         <p className="text-xs text-ink-500">DAYFLOW has no ads, trackers or analytics scripts. {CLOUD ? 'Cloud data is protected by row-level security: only your account can read your rows.' : 'In local mode nothing leaves this device.'}</p>
         <form className="grid sm:grid-cols-[1fr_1fr_auto] gap-2 items-end" onSubmit={async e => { e.preventDefault(); const r = await changePassword(pw.cur, pw.next); setPwMsg(r.error ? { ok: false, t: r.error } : { ok: true, t: 'Password changed.' }); if (!r.error) setPw({ cur: '', next: '' }) }}>
-          {!CLOUD && <Field label="Current password"><input type="password" autoComplete="current-password" className="input" value={pw.cur} onChange={e => setPw({ ...pw, cur: e.target.value })} /></Field>}
+          <Field label="Current password"><input type="password" autoComplete="current-password" className="input" value={pw.cur} onChange={e => setPw({ ...pw, cur: e.target.value })} data-testid="pw-current" /></Field>
           <Field label="New password"><input type="password" autoComplete="new-password" className="input" value={pw.next} onChange={e => setPw({ ...pw, next: e.target.value })} /></Field>
-          <button className="btn-outline" disabled={!pw.next}><KeyRound size={14} />Change</button>
+          <button className="btn-outline" disabled={!pw.next || !pw.cur}><KeyRound size={14} />Change</button>
         </form>
         {pwMsg && <div className={cx('text-xs', pwMsg.ok ? 'text-accent' : 'text-red-400')}>{pwMsg.t}</div>}
       </Card>

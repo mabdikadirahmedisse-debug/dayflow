@@ -5,6 +5,7 @@ import { uid, nowISO } from './util'
 import { loadUser, unloadUser, wipeUserData, getState, flush } from './store'
 import { kv } from './kv'
 import { startSync, stopSync, syncNow } from './sync'
+import { friendlyAuthError, cooldownLeft, startCooldown } from './authMessages'
 
 /**
  * Accounts.
@@ -46,9 +47,12 @@ export function useAuth() {
 
 export async function initAuth() {
   if (CLOUD && supabase) {
-    supabase.auth.onAuthStateChange((_e, session) => {
+    supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'PASSWORD_RECOVERY') recovery = true
       if (session && getState().userId !== session.user.id) enterCloud(session.user)
-      if (!session && status === 'signedIn') leaveSession()
+      // Signed out without the user asking (e.g. the session could not be refreshed): say so on the
+      // sign-in page. Unsynced changes stay on this device and upload after the next sign-in.
+      if (!session && status === 'signedIn') { if (!signingOut) sessionEnded = true; leaveSession() }
     })
     const { data } = await supabase.auth.getSession()
     if (data.session) { if (getState().userId !== data.session.user.id) enterCloud(data.session.user) } else if (status === 'loading') set('signedOut')
@@ -70,6 +74,11 @@ function enterLocal(a: LocalAccount) {
   startSync(); set('signedIn')
 }
 function leaveSession() { stopSync(); unloadUser(); set('signedOut') }
+let signingOut = false, sessionEnded = false, recovery = false
+/** True once if the last session ended on its own (expired / revoked) rather than by signing out. */
+export function takeSessionEndedNotice() { const v = sessionEnded; sessionEnded = false; return v }
+/** True when the current session came from a password-reset link. */
+export const isRecoverySession = () => recovery
 
 export async function signUp(email: string, password: string, name: string): Promise<{ error?: string; needsVerification?: boolean }> {
   email = email.trim().toLowerCase()
@@ -77,7 +86,8 @@ export async function signUp(email: string, password: string, name: string): Pro
   const pe = validatePassword(password); if (pe) return { error: pe }
   if (CLOUD && supabase) {
     const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { name }, emailRedirectTo: location.origin + import.meta.env.BASE_URL } })
-    if (error) return { error: error.message }
+    if (error) return { error: friendlyAuthError(error.message) }
+    if (!data.session) startCooldown('resend:' + email)
     return { needsVerification: !data.session }
   }
   if (!LOCAL_MODE) return { error: NOT_CONNECTED }
@@ -87,14 +97,12 @@ export async function signUp(email: string, password: string, name: string): Pro
   saveAccounts([...all, acc]); kv.set(SES, acc.id)
   enterLocal(acc); return {}
 }
-export async function signIn(email: string, password: string): Promise<{ error?: string }> {
+export async function signIn(email: string, password: string): Promise<{ error?: string; unconfirmed?: boolean }> {
   email = email.trim().toLowerCase()
   if (CLOUD && supabase) {
     const { error } = await supabase.auth.signInWithPassword({ email, password })
     if (!error) return {}
-    if (/email not confirmed/i.test(error.message)) return { error: 'Please confirm your email first: open the link we sent you. You can request a new link from the sign-up page.' }
-    if (/invalid login credentials/i.test(error.message)) return { error: 'Email or password is incorrect.' }
-    return { error: error.message }
+    return { error: friendlyAuthError(error.message), ...(/email not confirmed/i.test(error.message) ? { unconfirmed: true } : {}) }
   }
   if (!LOCAL_MODE) return { error: NOT_CONNECTED }
   const a = accounts().find(x => x.email === email)
@@ -104,7 +112,7 @@ export async function signIn(email: string, password: string): Promise<{ error?:
 export async function signInWithGoogle(): Promise<{ error?: string }> {
   if (!supabase) return { error: 'Google sign-in needs cloud mode (a Supabase project with the Google provider enabled).' }
   const { error } = await supabase.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + import.meta.env.BASE_URL } })
-  return error ? { error: error.message } : {}
+  return error ? { error: friendlyAuthError(error.message) } : {}
 }
 const NOT_CONNECTED = 'DAYFLOW isn’t connected to its account service. Please try again later.'
 
@@ -121,18 +129,31 @@ export async function uploadPending(): Promise<number> { if (CLOUD && getState()
 export async function signOut(opts: { removeLocalData?: boolean } = {}) {
   const id = getState().userId
   stopSync(); flush()
-  if (supabase) await supabase.auth.signOut({ scope: 'local' })
+  signingOut = true
+  try { if (supabase) await supabase.auth.signOut({ scope: 'local' }) } finally { signingOut = false }
   kv.remove(SES); unloadUser()
   if (opts.removeLocalData && id) wipeUserData(id)
   set('signedOut')
 }
 export async function requestPasswordReset(email: string): Promise<{ error?: string }> {
   if (!supabase) return { error: 'local' }
-  const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: location.origin + import.meta.env.BASE_URL + 'reset' }); return error ? { error: error.message } : {}
+  email = email.trim().toLowerCase()
+  const wait = cooldownLeft('reset:' + email); if (wait) return { error: `A link was just sent. You can request another in ${wait} s.` }
+  const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: location.origin + import.meta.env.BASE_URL + 'reset' })
+  if (error) return { error: friendlyAuthError(error.message) }
+  startCooldown('reset:' + email); return {}
 }
 export async function changePassword(current: string, next: string): Promise<{ error?: string }> {
   const pe = validatePassword(next); if (pe) return { error: pe }
-  if (supabase) { const { error } = await supabase.auth.updateUser({ password: next }); return error ? { error: error.message } : {} }
+  if (supabase) {
+    // Confirm it's really the account owner (an unlocked, signed-in device is not enough).
+    const email = getState().profile?.email
+    if (!email) return { error: 'Not signed in.' }
+    if (!current) return { error: 'Enter your current password.' }
+    const check = await supabase.auth.signInWithPassword({ email, password: current })
+    if (check.error) return { error: /invalid login credentials/i.test(check.error.message) ? 'Current password is incorrect. (Signed up with Google? Use “Forgot password” on the sign-in page to set one.)' : friendlyAuthError(check.error.message) }
+    const { error } = await supabase.auth.updateUser({ password: next }); return error ? { error: friendlyAuthError(error.message) } : {}
+  }
   const all = accounts(); const a = all.find(x => x.id === getState().userId); if (!a) return { error: 'Not signed in.' }
   if ((await hashPw(current, a.salt)) !== a.hash) return { error: 'Current password is incorrect.' }
   a.salt = b64(crypto.getRandomValues(new Uint8Array(16))); a.hash = await hashPw(next, a.salt); saveAccounts(all); return {}
@@ -140,10 +161,22 @@ export async function changePassword(current: string, next: string): Promise<{ e
 export async function setNewPasswordFromLink(next: string): Promise<{ error?: string }> {
   const pe = validatePassword(next); if (pe) return { error: pe }
   if (!supabase) return { error: 'Password links only exist in cloud mode.' }
-  const { error } = await supabase.auth.updateUser({ password: next }); return error ? { error: error.message } : {}
+  const { data } = await supabase.auth.getSession()
+  if (!data.session) return { error: 'This reset link has expired or was already used. Request a new one.' }
+  const { error } = await supabase.auth.updateUser({ password: next })
+  if (error) return { error: friendlyAuthError(error.message) }
+  recovery = false; return {}
 }
 export function updateLocalAccountName(name: string) { const all = accounts(); const a = all.find(x => x.id === getState().userId); if (a) { a.name = name; saveAccounts(all) } }
-export async function resendVerification(email: string) { if (supabase) await supabase.auth.resend({ type: 'signup', email }) }
+/** Re-sends the sign-up confirmation email (at most once a minute per address). */
+export async function resendVerification(email: string): Promise<{ error?: string }> {
+  if (!supabase) return { error: 'local' }
+  email = email.trim().toLowerCase()
+  const wait = cooldownLeft('resend:' + email); if (wait) return { error: `Please wait ${wait} s before sending another email.` }
+  const { error } = await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: location.origin + import.meta.env.BASE_URL } })
+  if (error) return { error: friendlyAuthError(error.message) }
+  startCooldown('resend:' + email); return {}
+}
 
 /** Deletes the account and every record. Cloud: calls the delete_my_account() SQL function (see supabase/migrations/). */
 export async function deleteAccount(): Promise<{ error?: string }> {

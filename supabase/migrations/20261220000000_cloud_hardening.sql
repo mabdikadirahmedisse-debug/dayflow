@@ -2,7 +2,9 @@
 --
 -- Safe whether or not supabase/schema.sql was run before:
 --   * on an empty project it creates every table it needs;
---   * on a project that already has the v1 schema it upgrades it in place.
+--   * on a project that already has the v1 schema it upgrades it in place;
+--   * on tables missing some DAYFLOW columns it adds them;
+--   * on tables with an incompatible shape it stops before changing anything (one transaction).
 -- It can be run more than once.
 --
 -- Non-destructive: no table, column or row is deleted or rewritten. The only object dropped is
@@ -24,6 +26,48 @@ begin;
 
 create extension if not exists pgcrypto;
 
+-- ---------------------------------------------------------------- compatibility check (changes nothing)
+-- If a DAYFLOW table already exists with a shape this migration can't safely upgrade, stop here.
+-- The whole migration runs in one transaction, so stopping means nothing at all was changed.
+do $$
+declare
+  t text; col record; problems text[] := '{}';
+  expected_types constant jsonb := '{"id":"uuid","user_id":"uuid","data":"jsonb","deleted":"boolean","updated_at":"timestamp with time zone","synced_at":"timestamp with time zone"}';
+begin
+  foreach t in array array[
+    'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
+    'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
+    'budgets','savings_goals','goals','notifications']
+  loop
+    continue when to_regclass('public.' || t) is null;
+    for col in select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = t loop
+      if expected_types ? col.column_name and expected_types->>col.column_name <> col.data_type then
+        problems := problems || format('public.%s.%s is %s (expected %s)', t, col.column_name, col.data_type, expected_types->>col.column_name);
+      end if;
+    end loop;
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'id') then
+      problems := problems || format('public.%s has no id column', t);
+    end if;
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'user_id') then
+      problems := problems || format('public.%s has no user_id column, so row owners are unknown', t);
+    end if;
+    if exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'id')
+       and not exists (
+         select 1 from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+         where i.indrelid = ('public.' || t)::regclass and i.indisunique and i.indnatts = 1 and a.attname = 'id') then
+      problems := problems || format('public.%s.id is not unique (needs a primary key)', t);
+    end if;
+  end loop;
+  if to_regclass('public.preferences') is not null and not exists (
+       select 1 from information_schema.columns where table_schema = 'public' and table_name = 'preferences' and column_name = 'user_id' and data_type = 'uuid') then
+    problems := problems || 'public.preferences has no uuid user_id column'::text;
+  end if;
+  if array_length(problems, 1) > 0 then
+    raise exception 'DAYFLOW migration stopped before changing anything: %', array_to_string(problems, '; ')
+      using hint = 'Nothing was modified. Share this message with the developer.';
+  end if;
+end $$;
+
 -- ---------------------------------------------------------------- preferences (one row per user)
 create table if not exists public.preferences (
   user_id uuid primary key references auth.users(id) on delete cascade,
@@ -31,6 +75,10 @@ create table if not exists public.preferences (
   prefs jsonb not null default '{}'::jsonb,
   updated_at timestamptz not null default now()
 );
+-- Columns that older or hand-made versions of the table may lack.
+alter table public.preferences add column if not exists display_name text not null default '';
+alter table public.preferences add column if not exists prefs jsonb not null default '{}'::jsonb;
+alter table public.preferences add column if not exists updated_at timestamptz not null default now();
 alter table public.preferences enable row level security;
 
 create or replace function public.dayflow_guard_preferences() returns trigger
@@ -128,6 +176,11 @@ begin
         updated_at timestamptz not null default now(),
         synced_at timestamptz not null default clock_timestamp()
       );
+      -- Columns that older or hand-made versions of the table may lack (types were checked above).
+      alter table public.%1$I add column if not exists data jsonb;
+      alter table public.%1$I add column if not exists deleted boolean not null default false;
+      alter table public.%1$I add column if not exists updated_at timestamptz not null default now();
+      alter table public.%1$I add column if not exists synced_at timestamptz not null default clock_timestamp();
       create index if not exists %1$s_user_synced on public.%1$I (user_id, synced_at);
       alter table public.%1$I enable row level security;
 

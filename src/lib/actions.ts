@@ -226,15 +226,41 @@ export function exportTasksCSV() {
   for (const t of s.data.tasks) rows.push([t.title, t.description, pn(t.projectId), t.dueDate ?? '', t.dueTime ?? '', 'P' + t.priority, t.labelIds.map(id => s.data.labels.find(l => l.id === id)?.name).join(' '), String(t.completed), t.recurrence ? 'yes' : '', t.createdAt, t.updatedAt])
   return rows.map(r => r.map(esc).join(',')).join('\n')
 }
+/**
+ * Imports a DAYFLOW export. Records this account already has are skipped, so importing the same file
+ * twice adds nothing. Every other record gets a NEW id (derived from this account + the original id), with all references between imported
+ * records (project, section, parent task, labels, habit…) rewritten to match. This matters for cloud
+ * accounts: an export from another account still carries that account's ids, which the server would
+ * refuse forever. Imported records are stamped as edited now so they count as the newest version.
+ */
 export function importAll(json: string): { added: number; error?: string } {
   let parsed: { app?: string; data?: Record<string, { id: string }[]> }
   try { parsed = JSON.parse(json) } catch { return { added: 0, error: 'That file is not valid JSON.' } }
   if (parsed.app !== 'DAYFLOW' || !parsed.data) return { added: 0, error: 'This is not a DAYFLOW export file.' }
+  const current = getState().data as unknown as Record<string, { id: string }[]>
+  const incoming: [string, Record<string, unknown>][] = []
+  const idMap = new Map<string, string>()
+  for (const [col, rows] of Object.entries(parsed.data)) {
+    if (!(col in current) || !Array.isArray(rows)) continue
+    const have = new Set(current[col].map(x => x.id))
+    for (const r of rows) {
+      if (!r || typeof r.id !== 'string' || have.has(r.id) || idMap.has(r.id)) continue
+      // New id derived from (this account, original id): importing the same file again maps to the
+      // same ids and is skipped, while another account always gets different ids.
+      const nid = stableId(`${getState().userId}:import:${r.id}`)
+      idMap.set(r.id, nid) // also when already imported, so references from other records still resolve
+      if (!have.has(nid)) incoming.push([col, r as unknown as Record<string, unknown>])
+    }
+  }
+  const remap = (v: unknown): unknown => typeof v === 'string' ? (idMap.get(v) ?? v) : Array.isArray(v) ? v.map(remap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, remap(x)])) : v
+  const stamp = nowISO()
   let added = 0
   tx('Data imported', t => {
-    for (const [col, rows] of Object.entries(parsed.data!)) {
-      if (!(col in getState().data) || !Array.isArray(rows)) continue
-      for (const r of rows) if (r?.id && !(getState().data as unknown as Record<string, { id: string }[]>)[col].some(x => x.id === r.id)) { (t.changes as unknown[]).push({ col, id: r.id, before: null, after: r }); added++ }
+    for (const [col, r] of incoming) {
+      const rec: Record<string, unknown> = { ...(remap(r) as Record<string, unknown>), updatedAt: stamp }
+      if (col === 'habitLogs') rec.id = stableId(String(rec.habitId) + ':' + String(rec.date)) // keep the one-log-per-day id scheme
+      if (current[col].some(x => x.id === rec.id) || (t.changes as { col: string; id: unknown }[]).some(c => c.col === col && c.id === rec.id)) continue
+      ;(t.changes as unknown[]).push({ col, id: rec.id, before: null, after: rec }); added++
     }
   })
   return { added }

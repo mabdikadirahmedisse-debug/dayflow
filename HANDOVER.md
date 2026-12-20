@@ -39,6 +39,32 @@ This update overrides anything below that disagrees with it.
   - `npm run test:db`: the migration in a throwaway local PostgreSQL with a Supabase stand-in
   - `tests/e2e.cjs`: the browser clock is now pinned to 2026-12-19, so the suite no longer depends on the date
   - `tests/e2e-config.cjs`: checks the unconfigured and cloud builds
+- **Launch-readiness work:**
+  - **Multiple tabs:** two open tabs now merge each other's changes and upload queues. A fresh edit is no
+    longer lost or turned into a delete when the other tab saves.
+  - **Queued edits:** an edit whose record no longer exists is dropped. It is no longer uploaded as a delete.
+  - **Large backlogs:** big upload queues are sent in chunks of at most 200 rows and about 900 KB, until the
+    queue is empty.
+  - **Refused changes:** a change the server permanently refuses is set aside on the device instead of
+    blocking everything else. Settings → Install & sync lists it with a Retry button. Network errors keep
+    changes queued.
+  - **Import:** importing a backup into another account creates new ids and updates the references.
+    Importing the same file again adds nothing.
+  - **Auth messages:** clear wording for
+    - wrong password
+    - unconfirmed email, with a "resend confirmation" option
+    - an already registered email
+    - rate limits
+    - weak or reused passwords
+    - network problems
+  - **Expired links:** expired or used email links say so and offer a new link. `/reset` without a valid
+    link never shows a password form.
+  - **Spam protection:** a 60-second wait applies between resend and reset emails.
+  - **Session ended:** an unexpected sign-out shows a notice.
+  - **Password change:** changing a password requires the current one.
+  - **Migration preflight:** the migration first checks that the existing tables are compatible. If they
+    aren't, it stops with a clear message and changes nothing. Tables that are only missing columns get them
+    added, and their rows are kept. Both cases are tested in `npm run test:db`.
 - **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
   Google, realtime, `delete_my_account` permissions on Supabase, real network sync).
 

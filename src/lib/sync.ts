@@ -3,8 +3,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { supabase } from './supabase'
 import { COLLECTIONS, CollectionName } from './types'
 import { kv } from './kv'
-import { ackOutbox, getState, mergeRemote, mergeRemotePrefs, takeOutbox, subscribe, OutboxItem } from './store'
-import { buildPushRows, maxTs, pullStart } from './syncCore'
+import { ackOutbox, enqueue, getState, mergeRemote, mergeRemotePrefs, takeOutbox, subscribe, OutboxItem } from './store'
+import { buildPushRows, chunkRows, isPermanentRowError, maxTs, pullStart } from './syncCore'
 
 /**
  * Cloud sync (Supabase). Local-first: every change is saved on the device and queued in an outbox.
@@ -59,6 +59,23 @@ export function explainSyncError(msg: string): string {
   return msg
 }
 
+// ---- Changes the server permanently refused (kept on the device, shown to the user, retryable) ----
+export interface FailedChange { col: string; id: string; deleted: boolean; ts: string; error: string; at: string }
+const failedKey = (uid: string) => `dayflow:${uid}:failed`
+export function getFailed(uid = getState().userId ?? ''): FailedChange[] { try { return JSON.parse(kv.get(failedKey(uid)) ?? '[]') } catch { return [] } }
+function setAside(uid: string, item: OutboxItem, error: string) {
+  const list = getFailed(uid).filter(f => !(f.col === item.col && f.id === item.id))
+  kv.set(failedKey(uid), JSON.stringify([...list, { ...item, error, at: new Date().toISOString() }]))
+  ackOutbox([item])
+}
+/** Puts refused changes back in the queue and syncs (e.g. after the cause was fixed). */
+export function retryFailed(): Promise<boolean> {
+  const uid = getState().userId; if (!uid) return Promise.resolve(false)
+  const list = getFailed(uid); kv.remove(failedKey(uid))
+  enqueue(list.map(({ col, id, deleted }) => ({ col: col as OutboxItem['col'], id, deleted, ts: new Date().toISOString() })))
+  return syncNow()
+}
+
 let running: Promise<boolean> | null = null, again = false
 
 /** One push + pull cycle. Resolves true when it completed. Safe to call any time; calls made while
@@ -78,29 +95,41 @@ async function cycle(db: SupabaseClient): Promise<boolean> {
   const uid = getState().userId!
   setStatus({ state: 'syncing', message: '' })
   try {
-    // PUSH
-    let held = 0
-    const out = takeOutbox().slice(0, 500)
-    const byCol = new Map<string, OutboxItem[]>()
-    for (const o of out) byCol.set(o.col, [...(byCol.get(o.col) ?? []), o])
-    for (const [col, items] of byCol) {
-      if (getState().userId !== uid) return false // signed out / switched account mid-cycle
-      if (col === 'prefs') {
-        const s = getState()
-        const { error } = await db.from('preferences').upsert({ user_id: uid, prefs: s.prefs, display_name: s.profile?.name ?? '', updated_at: s.prefsUpdatedAt || new Date().toISOString() }, { onConflict: 'user_id' })
-        if (error) throw new Error(error.message)
-        ackOutbox(items)
-        continue
+    // PUSH: the whole queue, in size-limited requests. A row the server permanently rejects (access
+    // rule, constraint) is set aside so it can't block every other change; network errors stop the cycle.
+    const held = new Set<string>()
+    for (let round = 0; round < 50; round++) {
+      const batch = takeOutbox().filter(o => !held.has(o.col + ':' + o.id)).slice(0, 500)
+      if (!batch.length) break
+      const byCol = new Map<string, OutboxItem[]>()
+      for (const o of batch) byCol.set(o.col, [...(byCol.get(o.col) ?? []), o])
+      for (const [col, items] of byCol) {
+        if (getState().userId !== uid) return false // signed out / switched account mid-cycle
+        if (col === 'prefs') {
+          const s = getState()
+          const { error } = await db.from('preferences').upsert({ user_id: uid, prefs: s.prefs, display_name: s.profile?.name ?? '', updated_at: s.prefsUpdatedAt || new Date().toISOString() }, { onConflict: 'user_id' })
+          if (error) throw new Error(error.message)
+          ackOutbox(items)
+          continue
+        }
+        const table = TABLE[col as CollectionName]
+        const records = getState().data[col as CollectionName] as unknown as { id: string; updatedAt: string }[]
+        const { rows, tooLarge, orphaned } = buildPushRows(items, records, uid)
+        for (const id of tooLarge) held.add(col + ':' + id)
+        const byId = new Map(items.map(i => [i.id, i]))
+        if (orphaned.length) ackOutbox(orphaned.map(id => byId.get(id)!))
+        for (const chunk of chunkRows(rows)) {
+          const { error } = await db.from(table).upsert(chunk, { onConflict: 'id' })
+          if (!error) { ackOutbox(chunk.map(r => byId.get(r.id)!)); continue }
+          if (!isPermanentRowError(error.message)) throw new Error(error.message)
+          for (const row of chunk) { // find the row(s) the server refuses
+            const { error: e } = await db.from(table).upsert([row], { onConflict: 'id' })
+            if (!e) ackOutbox([byId.get(row.id)!])
+            else if (isPermanentRowError(e.message)) setAside(uid, byId.get(row.id)!, e.message)
+            else throw new Error(e.message)
+          }
+        }
       }
-      const records = getState().data[col as CollectionName] as unknown as { id: string; updatedAt: string }[]
-      const { rows, tooLarge } = buildPushRows(items, records, uid)
-      held += tooLarge.length
-      if (rows.length) {
-        const { error } = await db.from(TABLE[col as CollectionName]).upsert(rows, { onConflict: 'id' })
-        if (error) throw new Error(error.message)
-      }
-      const sent = new Set(rows.map(r => r.id))
-      ackOutbox(items.filter(i => sent.has(i.id)))
     }
     // PULL
     const cur: Record<string, string> = JSON.parse(kv.get(cursorKey(uid)) ?? '{}')
@@ -122,8 +151,12 @@ async function cycle(db: SupabaseClient): Promise<boolean> {
     if (getState().userId !== uid) return false
     if (pr) mergeRemotePrefs(pr.prefs, pr.display_name, pr.updated_at)
     kv.set(cursorKey(uid), JSON.stringify(cur))
-    setStatus(held
-      ? { state: 'error', message: `${held} item${held === 1 ? ' is' : 's are'} too large to sync (over 256 KB). ${held === 1 ? 'It stays' : 'They stay'} on this device — shorten ${held === 1 ? 'it' : 'them'} to sync.`, lastSync: new Date().toISOString() }
+    const problems: string[] = []
+    if (held.size) problems.push(`${held.size} item${held.size === 1 ? ' is' : 's are'} too large to sync (over 256 KB) and ${held.size === 1 ? 'stays' : 'stay'} on this device. Shorten ${held.size === 1 ? 'it' : 'them'} to sync.`)
+    const failed = getFailed(uid).length
+    if (failed) problems.push(`${failed} change${failed === 1 ? '' : 's'} couldn’t be saved to the cloud and ${failed === 1 ? 'is' : 'are'} kept on this device. Use “Retry” in Settings → Sync.`)
+    setStatus(problems.length
+      ? { state: 'error', message: problems.join(' '), lastSync: new Date().toISOString() }
       : { state: 'synced', message: '', lastSync: new Date().toISOString() })
     return true
   } catch (e) {

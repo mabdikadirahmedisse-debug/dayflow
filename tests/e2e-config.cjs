@@ -40,6 +40,13 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓', m) } else { fail++;
     const stored = await p.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('dayflow:accounts') || k === 'dayflow:session'))
     ok(stored.length === 0, 'sign-up goes to the cloud only: no device-only account is created when the cloud is unreachable')
     ok(await p.locator('[role=alert]').isVisible(), 'the unreachable cloud is reported as an error')
+    ok(await p.locator('[role=alert]:has-text("internet connection")').isVisible(), 'the error is in plain language')
+    await p.goto(C + '/reset#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired')
+    ok(await p.locator('[data-testid=reset-request-new]').waitFor().then(() => true, () => false) && await p.locator('text=expired or was already used').isVisible(), 'expired reset link: clear message and a way to request a new one')
+    await p.goto(C + '/reset')
+    ok(await p.locator('[data-testid=reset-request-new]').waitFor().then(() => true, () => false), 'opening /reset without a valid link never shows a password form')
+    await p.goto(C + '/login#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired')
+    ok(await p.locator('[role=alert]:has-text("expired")').waitFor().then(() => true, () => false), 'expired confirmation link is explained on the sign-in page')
   }
   console.log(`\n${pass} passed, ${fail} failed`); console.log('page errors:', errors)
   await b.close(); process.exit(fail || errors.length ? 1 : 0)

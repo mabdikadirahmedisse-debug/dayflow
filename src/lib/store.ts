@@ -2,7 +2,7 @@ import { useSyncExternalStore, useRef } from 'react'
 import { COLLECTIONS, CollectionMap, CollectionName, DataState, Prefs, Profile } from './types'
 import { nowISO, uid } from './util'
 import { kv } from './kv'
-import { mergeRows, PendingInfo, shouldApplyRemotePrefs, toISO } from './syncCore'
+import { mergeRows, PendingInfo, shouldApplyRemotePrefs, toISO, toMs, mergeOutboxes, mergeTabData } from './syncCore'
 
 /**
  * Local-first store. Every mutation:
@@ -64,15 +64,28 @@ export function loadUser(userId: string, profile: Profile) {
 }
 export function unloadUser() { if (saveTimer) { clearTimeout(saveTimer); flush() } state = { userId: null, data: emptyData(), prefs: defaultPrefs(), profile: null, outbox: [], loaded: false, prefsUpdatedAt: '' }; emit() }
 /** Removes everything this device stores for a user (used by account deletion and "sign out and remove data"). */
-export function wipeUserData(userId: string) { for (const k of ['data', 'prefs', 'outbox', 'profile', 'sync', 'fired']) kv.remove(`dayflow:${userId}:${k}`) }
+export function wipeUserData(userId: string) { for (const k of ['data', 'prefs', 'outbox', 'profile', 'sync', 'fired', 'failed']) kv.remove(`dayflow:${userId}:${k}`) }
 
 // Cross-tab sync on the same device
 if (typeof window !== 'undefined') window.addEventListener('storage', e => {
   if (!state.userId || !e.key?.startsWith(`dayflow:${state.userId}:`)) return
-  if (e.key.endsWith(':data') && e.newValue) { state = { ...state, data: { ...emptyData(), ...JSON.parse(e.newValue) } }; emit() }
-  if (e.key.endsWith(':prefs') && e.newValue) { const p = JSON.parse(e.newValue); state = { ...state, prefs: { ...defaultPrefs(), ...p.prefs }, prefsUpdatedAt: p.updatedAt }; emit() }
+  try { applyOtherTab(e.key.slice(`dayflow:${state.userId}:`.length), e.newValue) } catch (err) { console.error(err) }
 })
 
+/** Another tab of the same account saved data. Merge it without losing this tab's unsaved work. */
+export function applyOtherTab(k: string, value: string | null) {
+  if (!state.userId || !value) return
+  if (k === 'outbox') { state = { ...state, outbox: mergeOutboxes(state.outbox, JSON.parse(value) as OutboxItem[]) }; emit() }
+  if (k === 'data') {
+    const theirs = { ...emptyData(), ...JSON.parse(value) } as DataState
+    state = { ...state, data: mergeTabData(state.data as never, theirs as never, state.outbox.filter(o => o.col !== 'prefs')) as unknown as DataState }; emit()
+  }
+  if (k === 'prefs') {
+    const p = JSON.parse(value) as { prefs: Prefs; updatedAt: string }
+    const minePending = state.outbox.some(o => o.col === 'prefs')
+    if (!minePending || toMs(p.updatedAt) > toMs(state.prefsUpdatedAt)) { state = { ...state, prefs: { ...defaultPrefs(), ...p.prefs }, prefsUpdatedAt: p.updatedAt }; emit() }
+  }
+}
 export const getState = () => state
 export const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
 export function useStore<T>(sel: (s: State) => T): T {
@@ -149,6 +162,11 @@ export function setProfile(patch: Partial<Profile>) { if (!state.profile) return
 
 // ---- Sync-engine hooks (used by sync.ts) ----
 export function takeOutbox(): OutboxItem[] { return state.outbox }
+/** Adds items to the upload queue (used to retry changes the server refused earlier). */
+export function enqueue(items: OutboxItem[]) {
+  if (!items.length) return
+  state = { ...state, outbox: [...state.outbox.filter(o => !items.some(i => i.col === o.col && i.id === o.id)), ...items] }; persist(); emit()
+}
 export function ackOutbox(items: OutboxItem[]) {
   state = { ...state, outbox: state.outbox.filter(o => !items.some(i => i.col === o.col && i.id === o.id && i.ts === o.ts)) }; persist(); emit()
 }

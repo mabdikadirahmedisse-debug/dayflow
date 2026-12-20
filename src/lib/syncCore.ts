@@ -68,17 +68,66 @@ export interface PushRow { id: string; user_id: string; data: Record<string, unk
 
 const byteLength = (v: unknown) => new TextEncoder().encode(JSON.stringify(v)).length
 
-/** Builds upsert rows for outbox items. Oversized records are held back (they would make the whole
- *  batch fail on the server) and returned so the user can be told. */
-export function buildPushRows(items: OutItem[], records: Rec[], userId: string): { rows: PushRow[]; tooLarge: string[] } {
-  const rows: PushRow[] = [], tooLarge: string[] = []
+/** Builds upsert rows for outbox items.
+ *  - Oversized records are held back (they would make the whole batch fail) and reported.
+ *  - A queued *edit* whose record is missing locally is never turned into a delete: only an explicit
+ *    queued delete produces a tombstone. Such items are reported as orphaned and simply dropped. */
+export function buildPushRows(items: OutItem[], records: Rec[], userId: string): { rows: PushRow[]; tooLarge: string[]; orphaned: string[] } {
+  const rows: PushRow[] = [], tooLarge: string[] = [], orphaned: string[] = []
   for (const o of items) {
+    if (o.deleted) { rows.push({ id: o.id, user_id: userId, data: null, deleted: true, updated_at: o.ts }); continue }
     const rec = records.find(d => d.id === o.id)
-    const deleted = o.deleted || !rec
-    if (!deleted && byteLength(rec) > MAX_ROW_BYTES) { tooLarge.push(o.id); continue }
-    rows.push({ id: o.id, user_id: userId, data: deleted ? null : (rec as unknown as Record<string, unknown>), deleted, updated_at: deleted ? o.ts : rec!.updatedAt })
+    if (!rec) { orphaned.push(o.id); continue }
+    if (byteLength(rec) > MAX_ROW_BYTES) { tooLarge.push(o.id); continue }
+    rows.push({ id: o.id, user_id: userId, data: rec as unknown as Record<string, unknown>, deleted: false, updated_at: rec.updatedAt })
   }
-  return { rows, tooLarge }
+  return { rows, tooLarge, orphaned }
+}
+
+/** Splits rows into upsert requests of at most maxRows rows and roughly maxBytes of JSON each. */
+export function chunkRows<T>(rows: T[], maxRows = 200, maxBytes = 900 * 1024): T[][] {
+  const out: T[][] = []; let cur: T[] = [], size = 0
+  for (const r of rows) {
+    const n = byteLength(r)
+    if (cur.length && (cur.length >= maxRows || size + n > maxBytes)) { out.push(cur); cur = []; size = 0 }
+    cur.push(r); size += n
+  }
+  if (cur.length) out.push(cur)
+  return out
+}
+
+/** Errors that will fail again on retry for the same row (access rules, constraints, bad data),
+ *  as opposed to transient ones (network, timeouts, rate limits, server errors). */
+export function isPermanentRowError(msg: string): boolean {
+  if (/fetch|network|timeout|timed out|rate limit|too many|429|5\d\d|gateway|unavailable|jwt|token/i.test(msg)) return false
+  return /row-level security|violates|permission denied|invalid input|out of range|malformed|cannot change/i.test(msg)
+}
+
+export interface QueuedItem { col: string; id: string; deleted: boolean; ts: string }
+/** Union of two outboxes (another browser tab saved its queue): per record, the later entry wins. */
+export function mergeOutboxes<T extends QueuedItem>(mine: T[], theirs: T[]): T[] {
+  const m = new Map<string, T>()
+  for (const o of [...mine, ...theirs]) {
+    const k = o.col + ':' + o.id, cur = m.get(k)
+    if (!cur || toMs(o.ts) > toMs(cur.ts)) m.set(k, o)
+  }
+  return [...m.values()]
+}
+
+/**
+ * Another tab saved its copy of the data. Take it, except for records this tab has changed and not
+ * uploaded yet: those keep this tab's version (or stay deleted). Prevents a fresh local edit from
+ * being wiped by the other tab's slightly older copy.
+ */
+export function mergeTabData<D extends Record<string, Rec[]>>(mine: D, theirs: D, pending: QueuedItem[]): D {
+  const out = { ...theirs } as Record<string, Rec[]>
+  for (const o of pending) {
+    const local = (mine[o.col] ?? []).find(r => r.id === o.id)
+    const arr = [...(out[o.col] ?? [])].filter(r => r.id !== o.id)
+    if (!o.deleted && local) arr.push(local)
+    out[o.col] = arr
+  }
+  return out as D
 }
 
 /** Settings merge. With no local change waiting to upload, the server copy is the truth. With one

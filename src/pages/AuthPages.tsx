@@ -1,7 +1,9 @@
 import { useState, ReactNode } from 'react'
+import { Spinner } from '../components/ui'
 import { Link, useNavigate } from 'react-router-dom'
 import { Mail, Lock, User, Loader2, AlertCircle, CheckCircle2, HardDrive, CloudOff } from 'lucide-react'
-import { signIn, signUp, signInWithGoogle, requestPasswordReset, setNewPasswordFromLink, validatePassword, validEmail, resendVerification } from '../lib/auth'
+import { signIn, signUp, signInWithGoogle, requestPasswordReset, setNewPasswordFromLink, validatePassword, validEmail, resendVerification, useAuth, takeSessionEndedNotice } from '../lib/auth'
+import { authRedirectError } from '../lib/authMessages'
 import { CLOUD, LOCAL_MODE, BACKEND } from '../lib/supabase'
 import { Logo } from '../components/Logo'
 
@@ -38,22 +40,28 @@ function Google({ setErr }: { setErr: (e: string) => void }) {
 }
 
 export function LoginPage() {
-  const nav = useNavigate(); const [email, setEmail] = useState(''); const [pw, setPw] = useState(''); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false)
+  const nav = useNavigate(); const [email, setEmail] = useState(''); const [pw, setPw] = useState(''); const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(() => authRedirectError(location.href))
+  const [ended] = useState(() => takeSessionEndedNotice())
+  const [unconfirmed, setUnconfirmed] = useState(false); const [resent, setResent] = useState<string | null>(null)
   return <Shell title="Welcome back" sub="Sign in to continue to DAYFLOW." foot={<>New here? <Link to="/signup" className="text-ink-100 underline underline-offset-2">Create a free account</Link></>}>
+    {ended && <div className="mb-4 text-sm text-ink-300 border border-ink-800 rounded-lg px-3 py-2" data-testid="session-ended">Your session ended. Sign in again — any changes not yet synced are kept on this device and will upload after you sign in.</div>}
     <Google setErr={setErr} />
-    <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); if (!validEmail(email)) { setErr('Enter a valid email address.'); return } setBusy(true); const r = await signIn(email, pw); setBusy(false); if (r.error) setErr(r.error); else nav('/') }}>
+    <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); setResent(null); if (!validEmail(email)) { setErr('Enter a valid email address.'); return } setBusy(true); const r = await signIn(email, pw); setBusy(false); setUnconfirmed(!!r.unconfirmed); if (r.error) setErr(r.error); else nav('/') }}>
       <In icon={<Mail size={16} />} type="email" autoComplete="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} aria-label="Email" data-testid="email" />
       <In icon={<Lock size={16} />} type="password" autoComplete="current-password" placeholder="Password" value={pw} onChange={e => setPw(e.target.value)} aria-label="Password" data-testid="password" />
       <Err e={err} />
+      {unconfirmed && <button type="button" className="btn-outline w-full" onClick={async () => { const r = await resendVerification(email); setResent(r.error ?? 'Confirmation email sent. Check your inbox and spam folder.') }}>Resend confirmation email</button>}
+      {resent && <div className="text-xs text-ink-400" role="status">{resent}</div>}
       <button className="btn-primary w-full !h-11" disabled={busy || !email || !pw} data-testid="login-submit">{busy && <Loader2 size={15} className="animate-spin" />}Sign in</button>
       <div className="text-right"><Link to="/forgot" className="text-xs text-ink-500 hover:text-ink-200">Forgot password?</Link></div>
     </form>
   </Shell>
 }
 export function SignupPage() {
-  const nav = useNavigate(); const [f, setF] = useState({ name: '', email: '', pw: '' }); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [verify, setVerify] = useState(false)
+  const nav = useNavigate(); const [f, setF] = useState({ name: '', email: '', pw: '' }); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [verify, setVerify] = useState(false); const [resent, setResent] = useState<string | null>(null)
   const pwErr = f.pw ? validatePassword(f.pw) : null
-  if (verify) return <Shell title="Check your email" sub={<>We sent a verification link to <b className="text-ink-200">{f.email}</b>. Open it to activate your account.</>} foot={<><button className="underline" onClick={() => resendVerification(f.email)}>Resend email</button> · <Link to="/login" className="underline">Back to sign in</Link></>}><CheckCircle2 size={40} className="text-accent" /></Shell>
+  if (verify) return <Shell title="Check your email" sub={<>We sent a verification link to <b className="text-ink-200">{f.email}</b>. Open it to activate your account. It can take a few minutes; check your spam folder too.</>} foot={<><button className="underline" onClick={async () => { const r = await resendVerification(f.email); setResent(r.error ?? 'Sent again.') }}>Resend email</button> · <Link to="/login" className="underline">Back to sign in</Link>{resent && <div className="mt-2 text-xs" role="status">{resent}</div>}</>}><CheckCircle2 size={40} className="text-accent" /></Shell>
   return <Shell title="Create your account" sub="Free forever. No credit card, no trial, no limits." foot={<>Already have an account? <Link to="/login" className="text-ink-100 underline underline-offset-2">Sign in</Link></>}>
     <Google setErr={setErr} />
     <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); if (!f.name.trim()) { setErr('Enter your name.'); return } setBusy(true); const r = await signUp(f.email, f.pw, f.name); setBusy(false); if (r.error) setErr(r.error); else if (r.needsVerification) setVerify(true); else nav('/onboarding') }}>
@@ -76,10 +84,18 @@ export function ForgotPage() {
   </Shell>
 }
 export function ResetPage() {
-  const nav = useNavigate(); const [pw, setPw] = useState(''); const [err, setErr] = useState<string | null>(null)
+  const nav = useNavigate(); const auth = useAuth(); const [pw, setPw] = useState(''); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false)
+  const [linkErr] = useState(() => authRedirectError(location.href))
+  if (auth === 'loading') return <Shell title="Choose a new password"><Spinner size={20} /></Shell>
+  if (linkErr || auth === 'signedOut') return <Shell title="Link expired" sub={linkErr ?? 'This password-reset link has expired or was already used.'} foot={<Link to="/login" className="underline">Back to sign in</Link>}>
+    <Link to="/forgot" className="btn-primary w-full !h-11" data-testid="reset-request-new">Request a new link</Link>
+  </Shell>
+  const pwErr = pw ? validatePassword(pw) : null
   return <Shell title="Choose a new password">
-    <form className="space-y-3" onSubmit={async e => { e.preventDefault(); const r = await setNewPasswordFromLink(pw); if (r.error) setErr(r.error); else nav('/') }}>
-      <In icon={<Lock size={16} />} type="password" autoComplete="new-password" placeholder="New password" value={pw} onChange={e => setPw(e.target.value)} aria-label="New password" /><Err e={err} /><button className="btn-primary w-full !h-11" disabled={!pw}>Save password</button></form>
+    <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); setBusy(true); const r = await setNewPasswordFromLink(pw); setBusy(false); if (r.error) setErr(r.error); else nav('/') }}>
+      <In icon={<Lock size={16} />} type="password" autoComplete="new-password" placeholder="New password" value={pw} onChange={e => setPw(e.target.value)} aria-label="New password" />
+      {pwErr && <div className="text-xs text-ink-500">{pwErr}</div>}
+      <Err e={err} /><button className="btn-primary w-full !h-11" disabled={busy || !pw || !!pwErr}>{busy && <Loader2 size={15} className="animate-spin" />}Save password</button></form>
   </Shell>
 }
 
