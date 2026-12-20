@@ -44,8 +44,8 @@ shows you in Step 9.
 | `.github/scripts/db-guard.sh` | `acb8eafceaae57631bb308d178e5585863c2e2f150bcb2eb298bb3ddc1db553b` |
 
 These are the files at commit `84cf0644b41d3a08582f87ec6315aa0f8cb30962` on branch
-`claude/cloud-auth-sync`. Later commits that only change documentation leave these four values
-unchanged. (Earlier commits such as `afec4eb` have an older guard script with a different fingerprint.
+`claude/cloud-auth-sync`. Later commits on that branch (up to `1cf5a58`, which added the browser
+preview) leave these four files, and the rehearsal tests, unchanged. (Earlier commits such as `afec4eb` have an older guard script with a different fingerprint.
 Don't start a run from them.)
 
 ### Is this free for this repository?
@@ -278,7 +278,8 @@ switch.
 2. Click **Choose a tag**, type a new name such as `db-migrate-2026-12-20`, and click **Create new tag
    on publish**.
 3. **Target:** choose the branch `claude/cloud-auth-sync`.
-   - If you want to be exact, choose **Recent commits** and pick `84cf064` or a later docs-only commit.
+   - If you want to be exact, choose **Recent commits** and pick `84cf064` or a later commit whose four
+     fingerprints still match the table.
      Don't pick an older commit: its guard script fingerprint won't match the table.
    - The plan job tells you exactly which commit it used. You'll check it in Step 9.
 4. **Title:** `Database migration (not an app release)`. Tick **Set as a pre-release**.
