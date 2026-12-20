@@ -1,5 +1,5 @@
 import { useMemo, useState, ReactNode } from 'react'
-import { Plus, MoreHorizontal, Pencil, Trash2, ArrowUp, ArrowDown, ChevronLeft, ChevronRight, List, Columns3, CalendarDays, Table2, CheckCircle2, ArrowUpDown, Eye, EyeOff } from 'lucide-react'
+import { Plus, MoreHorizontal, Pencil, Trash2, ArrowUp, ArrowDown, ChevronLeft, ChevronRight, List, Columns3, CalendarDays, Table2, CheckCircle2, ArrowUpDown, Eye, EyeOff, CheckSquare } from 'lucide-react'
 import { Task, Project, Priority } from '../lib/types'
 import { useData, usePrefs } from '../lib/store'
 import { moveTask, updateTask, createSection, updateSection, deleteSection, moveSection } from '../lib/actions'
@@ -9,6 +9,8 @@ import { cx } from '../lib/util'
 import { openTask, dragTaskId } from '../lib/ui'
 import { TaskItem, completeWithToast } from './TaskItem'
 import { QuickAddForm } from './QuickAdd'
+import { useSelectGesture, SelectBox } from './Selection'
+import { startSelecting, toggleSelect, useSelection } from '../lib/selection'
 import { Empty, Menu, MenuItem, MenuSep, confirmDialog, toast, Check3, PRIORITY_COLOR, Segmented } from './ui'
 
 export type ViewMode = 'list' | 'board' | 'calendar' | 'table'
@@ -34,6 +36,7 @@ export function TaskViews({ viewKey, tasks, project, addDefaults, showProject = 
         { value: 'table', label: <span className="flex items-center gap-1.5"><Table2 size={13} />Table</span> }]} />
       <div className="flex items-center gap-2">
         {header}
+        <button className="btn-ghost !h-8 text-xs" onClick={startSelecting} data-testid="select-mode" title="Select several tasks (or Ctrl/⌘-click, Shift-click, or long-press on touch)"><CheckSquare size={13} />Select</button>
         <label className="flex items-center gap-1.5 text-xs text-ink-400"><ArrowUpDown size={13} /><select className="input !h-8 !w-auto text-xs" value={cfg.sort} onChange={e => setCfg({ sort: e.target.value as SortMode })} aria-label="Sort">
           {allowManual && <option value="manual">Manual order</option>}<option value="date">Due date</option><option value="priority">Priority</option><option value="name">Name</option><option value="created">Newest</option></select></label>
         <button className="btn-ghost !h-8 text-xs" onClick={() => setCfg({ showDone: !cfg.showDone })} aria-pressed={cfg.showDone}>{cfg.showDone ? <EyeOff size={13} /> : <Eye size={13} />}{cfg.showDone ? 'Hide completed' : 'Show completed'}</button>
@@ -144,12 +147,13 @@ function BoardView({ tasks, project, sort, addDefaults, showProject }: { tasks: 
 function BoardCard({ t, showProject, onDropBefore }: { t: Task; showProject: boolean; onDropBefore: (id: string) => void }) {
   const today = useToday(); const prefs = usePrefs(); const lk = useLookups(); const all = useData('tasks')
   const [over, setOver] = useState(false)
+  const { selected, selecting, handlers } = useSelectGesture(t.id)
   const kids = all.filter(k => k.parentId === t.id && !k.archived)
-  return <div draggable onDragStart={e => e.dataTransfer.setData('text/plain', t.id)} onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(true) }} onDragLeave={() => setOver(false)}
+  return <div {...handlers} data-task-id={t.id} aria-selected={selecting ? selected : undefined} style={{ WebkitTouchCallout: 'none' }} draggable={!selecting} onDragStart={e => e.dataTransfer.setData('text/plain', t.id)} onDragOver={e => { e.preventDefault(); e.stopPropagation(); setOver(true) }} onDragLeave={() => setOver(false)}
     onDrop={e => { e.preventDefault(); e.stopPropagation(); setOver(false); const id = e.dataTransfer.getData('text/plain'); if (id && id !== t.id) onDropBefore(id) }}
-    className={cx('card !rounded-xl p-3 cursor-grab active:cursor-grabbing hover:border-ink-600 transition-colors', over && 'drop-before', t.completed && 'opacity-50')} data-testid="board-card">
+    className={cx('card !rounded-xl p-3 cursor-grab active:cursor-grabbing hover:border-ink-600 transition-colors', over && 'drop-before', t.completed && !selected && 'opacity-50', selected && '!border-ink-300 bg-ink-800/70', selecting && 'select-none')} data-testid="board-card">
     <div className="flex gap-2.5 items-start">
-      <div className="mt-0.5"><Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`Complete ${t.title}`} size={16} /></div>
+      <div className="mt-0.5" data-no-select>{selecting ? <SelectBox selected={selected} label={`Select ${t.title}`} onToggle={() => toggleSelect(t.id)} /> : <Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`Complete ${t.title}`} size={16} />}</div>
       <button className="text-left text-sm text-ink-100 flex-1 min-w-0 break-words" onClick={() => openTask(t.id)}>{t.title}</button>
     </div>
     <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2 pl-[26px] text-[11px] text-ink-500 empty:hidden">
@@ -193,7 +197,7 @@ export function MonthTasks({ tasks, addDefaults }: { tasks: Task[]; addDefaults?
 
 // ---------- Table ----------
 function TableView({ tasks, showDone }: { tasks: Task[]; showDone: boolean }) {
-  const projects = useData('projects'); const lk = useLookups(); const today = useToday()
+  const projects = useData('projects'); const lk = useLookups(); const today = useToday(); const { ids: sel, active: selecting } = useSelection()
   const [sort, setSort] = useState<{ k: string; dir: 1 | -1 }>({ k: 'due', dir: 1 })
   const val = (t: Task, k: string): string | number => k === 'title' ? t.title.toLowerCase() : k === 'project' ? lk.projectName(t.projectId) : k === 'due' ? (t.dueDate ?? '9999') + (t.dueTime ?? '') : k === 'priority' ? t.priority : k === 'status' ? Number(t.completed) : t.updatedAt
   const rows = [...tasks].sort((a, b) => { const x = val(a, sort.k), y = val(b, sort.k); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir })
@@ -202,8 +206,8 @@ function TableView({ tasks, showDone }: { tasks: Task[]; showDone: boolean }) {
   return <div className="overflow-x-auto card !rounded-xl" data-testid="table">
     <table className="w-full text-sm min-w-[760px]">
       <thead className="text-[11px] uppercase tracking-wider text-ink-500 border-b border-ink-800"><tr><th className="w-10" /><H k="title">Task</H><H k="project">Project</H><H k="due">Due</H><th className="text-left font-medium px-3 py-2">Time</th><H k="priority">Priority</H><th className="text-left font-medium px-3 py-2">Labels</th><H k="updated">Updated</H></tr></thead>
-      <tbody>{rows.map(t => <tr key={t.id} className="border-b border-ink-800/60 hover:bg-ink-900/60">
-        <td className="pl-3"><Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`Complete ${t.title}`} size={16} /></td>
+      <tbody>{rows.map(t => <tr key={t.id} data-task-id={t.id} aria-selected={selecting ? sel.has(t.id) : undefined} className={cx('border-b border-ink-800/60', sel.has(t.id) ? 'bg-ink-800/70' : 'hover:bg-ink-900/60')}>
+        <td className="pl-3">{selecting ? <SelectBox selected={sel.has(t.id)} label={`Select ${t.title}`} onToggle={() => toggleSelect(t.id)} /> : <Check3 checked={t.completed} priority={t.priority} onChange={() => completeWithToast(t)} label={`Complete ${t.title}`} size={16} />}</td>
         <td className="px-3 py-1.5"><input className={cx('w-full bg-transparent outline-none focus:bg-ink-800 rounded px-1 py-1', t.completed && 'line-through text-ink-500')} defaultValue={t.title} key={t.title} onBlur={e => { const v = e.target.value.trim(); if (v && v !== t.title) updateTask(t.id, { title: v }); else e.target.value = t.title }} onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} aria-label="Title" />{t.parentId && <span className="text-[10px] text-ink-500 px-1">subtask</span>}</td>
         <td className="px-3"><select className="bg-transparent text-ink-300 outline-none text-sm max-w-[150px]" value={t.projectId ?? ''} onChange={e => updateTask(t.id, { projectId: e.target.value || null })} aria-label="Project"><option value="">Inbox</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></td>
         <td className="px-3"><input type="date" className={cx('bg-transparent outline-none text-sm', t.dueDate && t.dueDate < today && !t.completed ? 'text-red-400' : 'text-ink-300')} value={t.dueDate ?? ''} onChange={e => updateTask(t.id, { dueDate: e.target.value || null })} aria-label="Due date" /></td>

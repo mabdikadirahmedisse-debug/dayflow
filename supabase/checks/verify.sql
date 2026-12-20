@@ -6,7 +6,7 @@ with expected(t) as (
   values ('preferences'),('tasks'),('projects'),('project_folders'),('project_sections'),('labels'),
          ('saved_filters'),('task_completions'),('events'),('habits'),('habit_completions'),('note_folders'),
          ('notes'),('budget_categories'),('finance_transactions'),('budgets'),('savings_goals'),('goals'),
-         ('notifications')
+         ('notifications'),('activity_log')
 )
 select
   e.t as table_name,

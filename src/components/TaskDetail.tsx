@@ -12,7 +12,7 @@ import { uid, nowISO, cx } from '../lib/util'
 import { Modal, Check3, toast, PRIORITY_COLOR, PRIORITY_LABEL } from './ui'
 import { completeWithToast, confirmDeleteTask } from './TaskItem'
 import { RecurrenceEditor } from './RecurrenceEditor'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 
 const REL_OPTIONS = [{ m: 0, l: 'At due time' }, { m: 5, l: '5 minutes before' }, { m: 15, l: '15 minutes before' }, { m: 30, l: '30 minutes before' }, { m: 60, l: '1 hour before' }, { m: 120, l: '2 hours before' }, { m: 1440, l: '1 day before' }, { m: 2880, l: '2 days before' }]
 export const reminderText = (r: Reminder) => r.at ? `On ${new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : REL_OPTIONS.find(o => o.m === r.minutesBefore)?.l ?? `${r.minutesBefore} min before`
@@ -152,9 +152,22 @@ function TaskDetail({ t }: { t: Task }) {
         <button className="btn-ghost !px-2 text-xs flex-col !h-auto py-2 hover:!text-red-400" onClick={() => confirmDeleteTask(t)}><Trash2 size={15} />Delete</button>
       </div>
       {t.dueDate && <div className="text-xs text-ink-500">Due {formatDate(t.dueDate, prefs.dateFormat)}{t.dueTime && ' at ' + formatTime(t.dueTime)}</div>}
+      <TaskHistory id={t.id} />
     </aside>
   </div>
 }
 function SideField({ icon, label, children }: { icon: React.ReactNode; label: string; children: React.ReactNode }) {
   return <div><div className="label flex items-center gap-1.5">{icon}{label}</div>{children}</div>
+}
+
+/** The last few changes to this task, from the account's activity history. */
+function TaskHistory({ id }: { id: string }) {
+  const activity = useData('activity')
+  const mine = activity.filter(a => a.items.some(i => i.id === id)).sort((x, y) => y.at.localeCompare(x.at)).slice(0, 5)
+  if (!mine.length) return null
+  return <div className="pt-3 border-t border-ink-800" data-testid="task-history"><div className="label">History</div>
+    <ul className="space-y-1.5">{mine.map(a => { const f = a.items.find(i => i.id === id)?.fields
+      return <li key={a.id} className="text-xs text-ink-400"><span className="text-ink-200">{a.action}</span>{f?.length ? ` — ${f.join(', ')}` : ''}<div className="text-[11px] text-ink-600">{new Date(a.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {a.device}</div></li> })}</ul>
+    <Link to="/activity" className="text-[11px] text-ink-500 hover:text-ink-200 mt-1.5 inline-block" onClick={() => openTask(null)}>All activity →</Link>
+  </div>
 }

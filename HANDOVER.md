@@ -65,6 +65,16 @@ This update overrides anything below that disagrees with it.
   - **Migration preflight:** the migration first checks that the existing tables are compatible. If they
     aren't, it stops with a clear message and changes nothing. Tables that are only missing columns get them
     added, and their rows are kept. Both cases are tested in `npm run test:db`.
+- **Productivity features (later the same day):**
+  - Multi-select with bulk complete, reschedule, priority, labels, move and delete. Each bulk action is one undo
+    step.
+  - A private activity history: a new `activity` collection, synced to the new `activity_log` table. If the
+    migration was already run before this change, run it again to create that table (it is idempotent).
+  - Restore deleted items from Activity for 30 days.
+  - Project duplication with options.
+  - Undo is now targeted and refuses to overwrite newer changes.
+  - Tests: `tests/features.test.ts`, the new steps in `tests/e2e.cjs`, and `activity_log` checks in
+    `tests/db/assertions.sql`.
 - **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
   Google, realtime, `delete_my_account` permissions on Supabase, real network sync).
 

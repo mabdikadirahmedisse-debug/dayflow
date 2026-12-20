@@ -21,6 +21,8 @@
 --      access; rows can't change owner; the app can't hard-delete rows (it uses tombstones).
 --   6. Fixed search_path on every function (Supabase security advisor recommendation).
 --   7. Removes the broken public.profiles view (the app does not use it).
+--   8. Adds public.activity_log: each account's private change history (same rules as every
+--      other collection table: own rows only, no hard deletes).
 
 begin;
 
@@ -37,7 +39,7 @@ begin
   foreach t in array array[
     'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
     'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
-    'budgets','savings_goals','goals','notifications']
+    'budgets','savings_goals','goals','notifications','activity_log']
   loop
     continue when to_regclass('public.' || t) is null;
     for col in select column_name, data_type from information_schema.columns where table_schema = 'public' and table_name = t loop
@@ -165,7 +167,7 @@ begin
   foreach t in array array[
     'tasks','projects','project_folders','project_sections','labels','saved_filters','task_completions',
     'events','habits','habit_completions','note_folders','notes','budget_categories','finance_transactions',
-    'budgets','savings_goals','goals','notifications']
+    'budgets','savings_goals','goals','notifications','activity_log']
   loop
     execute format($f$
       create table if not exists public.%1$I (

@@ -72,13 +72,24 @@ export interface Goal extends Base {
 }
 export interface AppNotification extends Base { title: string; body: string; kind: 'task' | 'event' | 'habit' | 'system'; read: boolean; refId?: string }
 
-export const COLLECTIONS = ['tasks','projects','folders','sections','labels','filters','completions','events','habits','habitLogs','noteFolders','notes','categories','transactions','budgets','savingsGoals','goals','notifications'] as const
+export type ActivityCol = 'tasks' | 'projects' | 'sections' | 'labels'
+export interface ActivityItem { col: ActivityCol; id: string; title: string; op: 'created' | 'updated' | 'deleted'; fields?: string[] }
+/** One entry in the account's private activity history. `snapshot` keeps deleted records so they can be restored. */
+export interface Activity extends Base {
+  at: string; action: string; kind: 'do' | 'undo' | 'restore'
+  actor: string; device: string
+  items: ActivityItem[]; count: number; projectIds: string[]
+  snapshot: { col: ActivityCol | 'completions'; record: { id: string } & Record<string, unknown> }[] | null
+  restoredAt: string | null
+}
+
+export const COLLECTIONS = ['tasks','projects','folders','sections','labels','filters','completions','events','habits','habitLogs','noteFolders','notes','categories','transactions','budgets','savingsGoals','goals','notifications','activity'] as const
 export type CollectionName = typeof COLLECTIONS[number]
 export interface CollectionMap {
   tasks: Task; projects: Project; folders: Folder; sections: Section; labels: Label; filters: SavedFilter
   completions: Completion; events: CalEvent; habits: Habit; habitLogs: HabitLog; noteFolders: NoteFolder
   notes: Note; categories: Category; transactions: Transaction; budgets: Budget; savingsGoals: SavingsGoal
-  goals: Goal; notifications: AppNotification
+  goals: Goal; notifications: AppNotification; activity: Activity
 }
 export type DataState = { [K in CollectionName]: CollectionMap[K][] }
 

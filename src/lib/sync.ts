@@ -42,7 +42,7 @@ export const useBootState = () => useSubscribed(getBootState)
 export const TABLE: Record<CollectionName, string> = {
   tasks: 'tasks', projects: 'projects', folders: 'project_folders', sections: 'project_sections', labels: 'labels', filters: 'saved_filters',
   completions: 'task_completions', events: 'events', habits: 'habits', habitLogs: 'habit_completions', noteFolders: 'note_folders', notes: 'notes',
-  categories: 'budget_categories', transactions: 'finance_transactions', budgets: 'budgets', savingsGoals: 'savings_goals', goals: 'goals', notifications: 'notifications',
+  categories: 'budget_categories', transactions: 'finance_transactions', budgets: 'budgets', savingsGoals: 'savings_goals', goals: 'goals', notifications: 'notifications', activity: 'activity_log',
 }
 const PAGE = 1000
 const online = () => typeof navigator === 'undefined' || navigator.onLine !== false

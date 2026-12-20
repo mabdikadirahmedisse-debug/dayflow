@@ -1,6 +1,6 @@
 import { useState, useEffect, ReactNode, Suspense } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
+import { History, LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
 import { useData, useStore, storageError } from '../lib/store'
 import { useToday, projectProgress } from '../lib/selectors'
 import { openQuickAdd, setPalette } from '../lib/ui'
@@ -65,6 +65,7 @@ function Sidebar({ onNav }: { onNav?: () => void }) {
         <Item to="/all" icon={<ListTodo size={15} />} label="All tasks" onNav={onNav} />
         <Item to="/priorities" icon={<Flag size={15} />} label="Priorities" onNav={onNav} />
         <Item to="/completed" icon={<CheckCircle2 size={15} />} label="Completed" onNav={onNav} />
+        <Item to="/activity" icon={<History size={15} />} label="Activity" onNav={onNav} />
       </Group>
       <Group title="Life">
         <Item to="/habits" icon={<Repeat2 size={15} />} label="Habits" onNav={onNav} />

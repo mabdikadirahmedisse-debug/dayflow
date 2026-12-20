@@ -8,10 +8,10 @@ insert into auth.users (id, email) values (:A, 'a@example.test'), (:B, 'b@exampl
 
 -- ---------------------------------------------------------------- structure
 select t.ok(not exists (select 1 from pg_views where schemaname = 'public' and viewname = 'profiles'), 'profiles view removed');
-select t.eq((select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relrowsecurity), 19::bigint, 'RLS enabled on all 19 tables');
-select t.eq((select count(*) from pg_trigger where tgname like '%\_guard' and not tgisinternal), 19::bigint, 'guard trigger on all 19 tables');
+select t.eq((select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and c.relrowsecurity), 20::bigint, 'RLS enabled on all 20 tables');
+select t.eq((select count(*) from pg_trigger where tgname like '%\_guard' and not tgisinternal), 20::bigint, 'guard trigger on all 20 tables');
 select t.eq((select count(*) from pg_trigger where tgname like '%\_touch'), 0::bigint, 'old touch triggers replaced');
-select t.eq((select count(*) from pg_publication_tables where pubname = 'supabase_realtime'), 18::bigint, 'all 18 collections in the realtime publication');
+select t.eq((select count(*) from pg_publication_tables where pubname = 'supabase_realtime'), 19::bigint, 'all 19 collections in the realtime publication');
 select t.ok(not has_table_privilege('anon', 'public.tasks', 'select'), 'anon has no select grant');
 select t.ok(not has_table_privilege('authenticated', 'public.tasks', 'delete'), 'authenticated has no hard-delete grant');
 select t.ok(not has_function_privilege('anon', 'public.delete_my_account()', 'execute'), 'anon cannot call delete_my_account');
@@ -72,6 +72,11 @@ select t.ok(true, 'rows under the limit are accepted');
 select t.throws($$delete from public.tasks where id = 'aaaa0000-0000-0000-0000-00000000000b'$$, 'clients cannot hard-delete rows');
 select t.throws($$update public.tasks set user_id = 'bbbbbbbb-0000-0000-0000-000000000002' where id = 'aaaa0000-0000-0000-0000-00000000000b'$$, 'a row cannot be given to another user');
 
+-- Activity history is a normal private collection.
+insert into public.activity_log (id, user_id, data) values ('aaaa0000-0000-0000-0000-0000000000ac', :A, '{"action":"Task deleted"}');
+select t.ok(true, 'A can record activity');
+select t.throws($$delete from public.activity_log where id = 'aaaa0000-0000-0000-0000-0000000000ac'$$, 'activity cannot be hard-deleted');
+
 -- Preferences: newest wins.
 insert into public.preferences (user_id, display_name, prefs, updated_at) values (:A, 'Alice', '{"onboarded":true,"theme":"light"}', '2026-12-10T10:00:05Z')
   on conflict (user_id) do update set display_name = excluded.display_name, prefs = excluded.prefs, updated_at = excluded.updated_at;
@@ -85,6 +90,7 @@ select t.login(:B);
 select t.eq((select count(*) from public.tasks where user_id = :A), 0::bigint, 'B cannot see any of A''s tasks');
 select t.eq((select count(*) from public.preferences where user_id = :A), 0::bigint, 'B cannot see A''s preferences');
 select t.eq((select count(*) from public.notes), 0::bigint, 'B sees no notes (all belong to A)');
+select t.eq((select count(*) from public.activity_log), 0::bigint, 'B cannot see A''s activity history');
 update public.tasks set data = '{"title":"hacked"}', updated_at = now() where id = 'aaaa0000-0000-0000-0000-00000000000b';
 reset role;
 select t.eq((select data->>'title' from public.tasks where id = 'aaaa0000-0000-0000-0000-00000000000b'), 'future', 'B''s update of A''s row changes nothing');
@@ -101,5 +107,5 @@ select t.login(:A);
 select public.delete_my_account();
 reset role;
 select t.eq((select count(*) from auth.users where id = :A), 0::bigint, 'delete_my_account removes the caller');
-select t.eq((select count(*) from public.tasks where user_id = :A) + (select count(*) from public.notes where user_id = :A) + (select count(*) from public.preferences where user_id = :A), 0::bigint, 'and every row they owned');
+select t.eq((select count(*) from public.tasks where user_id = :A) + (select count(*) from public.notes where user_id = :A) + (select count(*) from public.activity_log where user_id = :A) + (select count(*) from public.preferences where user_id = :A), 0::bigint, 'and every row they owned');
 select t.ok((select count(*) from auth.users where id = :B) = 1 and (select count(*) from public.tasks where user_id = :B) >= 1, 'other users are untouched');

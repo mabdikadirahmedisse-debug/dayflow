@@ -4,6 +4,8 @@ import { useAuth, initAuth, signOut } from './lib/auth'
 import { usePrefs, useStore } from './lib/store'
 import { useBootState, bootstrap } from './lib/sync'
 import { startReminders } from './lib/notify'
+import { startActivityLog, pruneActivity } from './lib/activity'
+import { BulkBar } from './components/Selection'
 import { Layout } from './components/Layout'
 import { ToastHost, ConfirmHost, Spinner } from './components/ui'
 import { QuickAddModal } from './components/QuickAdd'
@@ -20,12 +22,14 @@ const FinancePage = lazy(() => import('./pages/FinancePage').then(m => ({ defaul
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then(m => ({ default: m.AnalyticsPage })))
 const AssistantPage = lazy(() => import('./pages/AssistantPage').then(m => ({ default: m.AssistantPage })))
 const SearchPage = lazy(() => import('./pages/SearchPage').then(m => ({ default: m.SearchPage })))
+const ActivityPage = lazy(() => import('./pages/ActivityPage').then(m => ({ default: m.ActivityPage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
 import { LoginPage, SignupPage, ForgotPage, ResetPage, NotConnectedPage } from './pages/AuthPages'
 import { Onboarding } from './pages/Onboarding'
 import { Logo } from './components/Logo'
 
 initAuth()
+startActivityLog()
 
 function Theme() {
   const p = usePrefs()
@@ -43,8 +47,9 @@ function Engines() {
   useEffect(() => {
     // Cloud sync is tied to the signed-in session (src/lib/auth.ts), not to a page.
     const b = startReminders()
+    try { pruneActivity() } catch (e) { console.error(e) }
     // Warm every page chunk after load so the service worker caches them for offline use.
-    const t = setTimeout(() => { for (const f of [() => import('./pages/CalendarPage'), () => import('./pages/HabitsPage'), () => import('./pages/NotesPage'), () => import('./pages/GoalsPage'), () => import('./pages/FinancePage'), () => import('./pages/AnalyticsPage'), () => import('./pages/AssistantPage'), () => import('./pages/SearchPage'), () => import('./pages/SettingsPage')]) f().catch(() => {}) }, 2500)
+    const t = setTimeout(() => { for (const f of [() => import('./pages/CalendarPage'), () => import('./pages/HabitsPage'), () => import('./pages/NotesPage'), () => import('./pages/GoalsPage'), () => import('./pages/FinancePage'), () => import('./pages/AnalyticsPage'), () => import('./pages/AssistantPage'), () => import('./pages/SearchPage'), () => import('./pages/SettingsPage'), () => import('./pages/ActivityPage')]) f().catch(() => {}) }, 2500)
     return () => { b(); clearTimeout(t) }
   }, []); return null
 }
@@ -86,14 +91,14 @@ export default function App() {
       <Route path="/forgot" element={<Public><ForgotPage /></Public>} />
       <Route path="/reset" element={<ResetGuard />} />
       <Route path="/onboarding" element={<Private><Onboarding /></Private>} />
-      <Route element={<Private><><Engines /><Layout /><QuickAddModal /><TaskDetailModal /><CommandPalette /><EventEditorHost /></></Private>}>
+      <Route element={<Private><><Engines /><Layout /><BulkBar /><QuickAddModal /><TaskDetailModal /><CommandPalette /><EventEditorHost /></></Private>}>
         <Route index element={<Dashboard />} />
         <Route path="inbox" element={<InboxPage />} /><Route path="today" element={<TodayPage />} /><Route path="upcoming" element={<UpcomingPage />} />
         <Route path="overdue" element={<OverduePage />} /><Route path="all" element={<AllTasksPage />} /><Route path="priorities" element={<PrioritiesPage />} /><Route path="completed" element={<CompletedPage />} />
         <Route path="project/:id" element={<ProjectPage />} /><Route path="projects" element={<ProjectsManagePage />} />
         <Route path="filters" element={<FiltersPage />} /><Route path="filters/:id" element={<FilterPage />} /><Route path="label/:id" element={<LabelPage />} />
         <Route path="calendar" element={<CalendarPage />} /><Route path="habits" element={<HabitsPage />} /><Route path="notes" element={<NotesPage />} /><Route path="goals" element={<GoalsPage />} /><Route path="finance" element={<FinancePage />} />
-        <Route path="analytics" element={<AnalyticsPage />} /><Route path="assistant" element={<AssistantPage />} /><Route path="search" element={<SearchPage />} /><Route path="settings" element={<SettingsPage />} />
+        <Route path="analytics" element={<AnalyticsPage />} /><Route path="assistant" element={<AssistantPage />} /><Route path="search" element={<SearchPage />} /><Route path="settings" element={<SettingsPage />} /><Route path="activity" element={<ActivityPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

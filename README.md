@@ -95,6 +95,17 @@ work, but are served with HTTP status 404 (harmless for users).
 
 Ambiguous input (e.g. `at 6` without AM/PM, `3/4`, an unknown `#project`) opens a **review step** before saving.
 
+## Working with many tasks
+- **Multi-select**: *Select* in any task view, Ctrl/⌘-click, Shift-click for a range, or long-press on touch.
+  The bar at the bottom completes, reschedules, sets priority, adds/removes labels, moves or deletes the selection
+  in one step, with one **Undo** (also Ctrl/⌘+Z). Esc clears the selection.
+- **Activity** (sidebar → Activity, or a project's menu): a private, synced history of task, project, section and
+  label changes, with time and device. Deleted items can be **restored** from it for 30 days.
+- **Duplicate project** (project menu): choose sections, subtasks, completed tasks, labels, dates and comments.
+  Every copied record gets a new id, so the copy never touches the original.
+- **Undo safety**: an Undo button undoes exactly its own action, and refuses (changing nothing) if those records
+  were changed again afterwards, including from another device.
+
 ## Honest limitations
 - **Reminders** use the browser Notification API and fire while DAYFLOW is open (tab or installed app).
   Free web apps can't wake up when fully closed without a push server; reminders missed while closed
@@ -106,6 +117,9 @@ Ambiguous input (e.g. `at 6` without AM/PM, `3/4`, an unknown `#project`) opens 
   The "recorded balance" is not a verified bank balance.
 - **Drag and drop** uses native HTML5 DnD (mouse/trackpad). On touch screens use the task menu's
   *Move to…*, *Move up/down* and date shortcuts, which do the same operations.
+- **Activity** shows changes made in DAYFLOW from this version on; it starts empty. Each account has a single
+  user, so "who" is the account name plus the device. A deletion of more than ~200 KB of records keeps its
+  entry but cannot be restored from Activity (Undo right after still works on that device).
 - **Language**: English only for now.
 - Cloud accounts and sync are tested against a simulated Supabase (unit tests) and a local PostgreSQL copy of
   the database rules (`npm run test:db`). They have **not yet been run against the real Supabase project**.

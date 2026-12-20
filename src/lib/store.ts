@@ -12,7 +12,12 @@ import { mergeRows, PendingInfo, shouldApplyRemotePrefs, toISO, toMs, mergeOutbo
  * Records use client-generated UUIDs and are pushed as idempotent upserts, so retries never create duplicates.
  */
 export interface OutboxItem { col: CollectionName | 'prefs'; id: string; deleted: boolean; ts: string }
-interface Change { col: CollectionName; id: string; before: unknown | null; after: unknown | null }
+export interface Change { col: CollectionName; id: string; before: unknown | null; after: unknown | null }
+/** Called for every labelled change set (and every undo). Returns records to store alongside it
+ *  (the activity log) — those never enter the undo stack themselves. */
+export type Recorder = (label: string, changes: Change[], kind: 'do' | 'undo') => { col: CollectionName; record: { id: string } }[]
+let recorder: Recorder | null = null
+export function setRecorder(r: Recorder | null) { recorder = r }
 
 export const defaultPrefs = (): Prefs => ({
   theme: 'dark', accent: 'ivory', language: 'en', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
@@ -26,7 +31,9 @@ const emptyData = (): DataState => Object.fromEntries(COLLECTIONS.map(c => [c, [
 interface State { userId: string | null; data: DataState; prefs: Prefs; profile: Profile | null; outbox: OutboxItem[]; loaded: boolean; prefsUpdatedAt: string }
 let state: State = { userId: null, data: emptyData(), prefs: defaultPrefs(), profile: null, outbox: [], loaded: false, prefsUpdatedAt: '' }
 const listeners = new Set<() => void>()
-const undoStack: { label: string; changes: Change[] }[] = []
+interface UndoEntry { id: number; label: string; changes: Change[] }
+const undoStack: UndoEntry[] = []
+let undoSeq = 0
 const emit = () => listeners.forEach(l => l())
 const key = (k: string) => `dayflow:${state.userId}:${k}`
 
@@ -101,21 +108,29 @@ export function useStore<T>(sel: (s: State) => T): T {
 export const useData = <K extends CollectionName>(c: K) => useStore(s => s.data[c]) as CollectionMap[K][]
 export const usePrefs = () => useStore(s => s.prefs)
 
-function applyChanges(changes: Change[], record = true, label = '') {
+function applyChanges(changes: Change[], record = true, label = '', kind: 'do' | 'undo' = 'do') {
   const data = { ...state.data } as Record<CollectionName, { id: string }[]>
   const touched = new Set<CollectionName>()
-  for (const ch of changes) {
-    if (!touched.has(ch.col)) { data[ch.col] = [...data[ch.col]]; touched.add(ch.col) }
-    const arr = data[ch.col]; const i = arr.findIndex(x => x.id === ch.id)
-    if (ch.after) { if (i >= 0) arr[i] = ch.after as { id: string }; else arr.push(ch.after as { id: string }) }
+  const put = (col: CollectionName, id: string, after: { id: string } | null) => {
+    if (!touched.has(col)) { data[col] = [...data[col]]; touched.add(col) }
+    const arr = data[col]; const i = arr.findIndex(x => x.id === id)
+    if (after) { if (i >= 0) arr[i] = after; else arr.push(after) }
     else if (i >= 0) arr.splice(i, 1)
   }
+  for (const ch of changes) put(ch.col, ch.id, ch.after as { id: string } | null)
+  let extra: { col: CollectionName; record: { id: string } }[] = []
+  if (recorder && label) { try { extra = recorder(label, changes, kind) } catch (e) { console.error(e) } }
+  for (const x of extra) put(x.col, x.record.id, x.record)
   const ts = nowISO()
-  const outbox = [...state.outbox.filter(o => !changes.some(c => c.col === o.col && c.id === o.id)), ...changes.map(c => ({ col: c.col, id: c.id, deleted: !c.after, ts }))]
+  const all = [...changes.map(c => ({ col: c.col, id: c.id, deleted: !c.after })), ...extra.map(x => ({ col: x.col, id: x.record.id, deleted: false }))]
+  const outbox = [...state.outbox.filter(o => !all.some(c => c.col === o.col && c.id === o.id)), ...all.map(c => ({ ...c, ts }))]
   state = { ...state, data: data as unknown as DataState, outbox }
-  if (record && label) { undoStack.push({ label, changes }); if (undoStack.length > 50) undoStack.shift() }
+  if (record && label) { undoStack.push({ id: ++undoSeq, label, changes }); if (undoStack.length > 50) undoStack.shift() }
   persist(); emit()
 }
+
+/** Applies changes without an undo entry or activity record (housekeeping such as pruning history). */
+export function commitQuiet(changes: Change[]) { if (changes.length) applyChanges(changes, false, '') }
 
 /** Batch API: collect several mutations into one undoable unit. */
 export class Tx {
@@ -146,11 +161,40 @@ export function tx<R>(label: string, fn: (t: Tx) => R): R {
   if (merged.size) applyChanges([...merged.values()], true, label)
   return r
 }
-export function undo(): string | null {
-  const u = undoStack.pop(); if (!u) return null
-  applyChanges(u.changes.map(c => ({ col: c.col, id: c.id, before: c.after, after: c.before ? { ...(c.before as object), updatedAt: nowISO() } : null })).reverse(), false)
-  return u.label
+/** Id of the most recent undoable action (a toast keeps it, so its Undo button undoes exactly that action). */
+export const lastUndoId = () => undoStack.length ? undoStack[undoStack.length - 1].id : null
+/** Deep equality that ignores key order (the server's jsonb storage reorders keys). */
+export function sameData(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  const ka = Object.keys(a as object).filter(k => (a as Record<string, unknown>)[k] !== undefined), kb = Object.keys(b as object).filter(k => (b as Record<string, unknown>)[k] !== undefined)
+  return ka.length === kb.length && ka.every(k => sameData((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
 }
+const sameVersion = (cur: unknown, after: unknown) => after ? !!cur && sameData(cur, after) : !cur
+/**
+ * Undoes one action: the latest, or the one with the given id. Refuses (and changes nothing) when any
+ * affected record was changed afterwards — by a later action, another tab or another device — so an
+ * undo can never overwrite newer work.
+ */
+export function undoAction(id?: number | null): { ok: true; label: string } | { ok: false; reason: string } {
+  const i = id == null ? undoStack.length - 1 : undoStack.findIndex(u => u.id === id)
+  if (i < 0) return { ok: false, reason: 'Nothing to undo' }
+  const u = undoStack[i]
+  const byCol = (col: CollectionName) => state.data[col] as unknown as { id: string; updatedAt?: string }[]
+  if (u.changes.some(c => !sameVersion(byCol(c.col).find(x => x.id === c.id), c.after)))
+    return { ok: false, reason: `Can't undo “${u.label}”: it was changed again afterwards` }
+  undoStack.splice(i, 1)
+  const reverted = u.changes.map(c => ({ col: c.col, id: c.id, before: c.after, after: c.before ? { ...(c.before as object), updatedAt: nowISO() } : null, was: c.before }))
+  // Earlier actions that left these records in their pre-undo state now point at the restored copies,
+  // so undoing several actions in a row keeps working.
+  for (const e of undoStack) for (const c of e.changes) {
+    const r = reverted.find(x => x.col === c.col && x.id === c.id)
+    if (r && r.after && sameData(c.after, r.was)) c.after = r.after
+  }
+  applyChanges(reverted.map(({ was: _w, ...c }) => c).reverse(), false, u.label, 'undo')
+  return { ok: true, label: u.label }
+}
+export function undo(): string | null { const r = undoAction(); return r.ok ? r.label : null }
 export const canUndo = () => undoStack.length > 0
 
 export function setPrefs(patch: Partial<Prefs>) {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
-import { Inbox, CalendarCheck2, CalendarRange, AlertCircle, ListTodo, CheckCircle2, Flag, Hash, MoreHorizontal, Pencil, Archive, Trash2, Star, Plus, Tag, SlidersHorizontal, ChevronLeft, ChevronRight, RotateCcw, CalendarClock, ArchiveRestore } from 'lucide-react'
+import { Inbox, CalendarCheck2, CalendarRange, AlertCircle, ListTodo, CheckCircle2, Flag, Hash, MoreHorizontal, Pencil, Archive, Trash2, Star, Plus, Tag, SlidersHorizontal, ChevronLeft, ChevronRight, RotateCcw, CalendarClock, ArchiveRestore, Copy, History } from 'lucide-react'
 import { useData, usePrefs } from '../lib/store'
 import { activeTasks, useToday, projectProgress, useLookups } from '../lib/selectors'
 import { updateTask, updateProject, deleteProject, deleteLabel, updateLabel, createLabel, saveFilter, deleteFilter, toggleComplete, LABEL_COLORS } from '../lib/actions'
@@ -11,6 +11,7 @@ import { cx } from '../lib/util'
 import { TaskViews, TaskTree, MonthTasks } from '../components/TaskViews'
 import { QuickAddForm } from '../components/QuickAdd'
 import { ProjectEditor } from '../components/ProjectEditor'
+import { DuplicateProjectDialog } from '../components/DuplicateProjectDialog'
 import { ProjectIcon } from '../components/icons'
 import { PageHeader, Empty, Menu, MenuItem, MenuSep, confirmDialog, toast, Progress, Modal, Field, ColorDots, Segmented } from '../components/ui'
 
@@ -107,6 +108,7 @@ export function ProjectPage() {
   const projects = useData('projects'), tasks = useData('tasks'), sections = useData('sections')
   const p = projects.find(x => x.id === id)
   const [edit, setEdit] = useState(false)
+  const [dup, setDup] = useState(false)
   const prefs = usePrefs()
   if (!p) return <Empty title="Project not found" body="It may have been deleted." action={<Link to="/" className="btn-outline">Go to dashboard</Link>} />
   const prog = projectProgress(p, tasks)
@@ -132,6 +134,8 @@ export function ProjectPage() {
         <button className="btn-icon" onClick={() => updateProject(p.id, { favorite: !p.favorite })} aria-label={p.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={p.favorite}><Star size={16} fill={p.favorite ? 'currentColor' : 'none'} /></button>
         <Menu label="Project actions" trigger={o => <button className="btn-icon" onClick={o} aria-label="Project actions"><MoreHorizontal size={16} /></button>}>
           {c => <><MenuItem icon={<Pencil size={14} />} onClick={() => { c(); setEdit(true) }}>Edit project</MenuItem>
+            <MenuItem icon={<Copy size={14} />} onClick={() => { c(); setDup(true) }}>Duplicate…</MenuItem>
+            <MenuItem icon={<History size={14} />} onClick={() => { c(); nav('/activity?project=' + p.id) }}>Activity</MenuItem>
             <MenuItem icon={p.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />} onClick={() => { c(); updateProject(p.id, { status: p.status === 'archived' ? 'active' : 'archived' }); toast(p.status === 'archived' ? 'Project restored' : 'Project archived', { undo: true }) }}>{p.status === 'archived' ? 'Unarchive' : 'Archive'}</MenuItem>
             <MenuSep /><MenuItem danger icon={<Trash2 size={14} />} onClick={() => { c(); del() }}>Delete project…</MenuItem></>}
         </Menu>
@@ -139,12 +143,14 @@ export function ProjectPage() {
     </div>
     <TaskViews viewKey={'project:' + p.id} tasks={tasks.filter(t => t.projectId === p.id)} project={p} addDefaults={{ projectId: p.id }} showProject={false} emptyTitle="No tasks in this project yet" emptyBody="Add a task below, or create sections to organize the work." />
     {edit && <ProjectEditor project={p} onClose={() => setEdit(false)} />}
+    {dup && <DuplicateProjectDialog project={p} onClose={() => setDup(false)} />}
   </>
 }
 
 export function ProjectsManagePage() {
   const projects = useData('projects'), tasks = useData('tasks'), folders = useData('folders'); const prefs = usePrefs()
   const [editor, setEditor] = useState<string | 'new' | null>(null)
+  const [dup, setDup] = useState<string | null>(null)
   const [show, setShow] = useState<'active' | 'archived' | 'all'>('active')
   const list = projects.filter(p => show === 'all' || (show === 'archived' ? p.status === 'archived' : p.status !== 'archived')).sort((a, b) => a.order - b.order)
   return <><PageHeader icon={<Hash size={24} className="text-ink-400" />} title="Projects" subtitle={`${projects.length} project${projects.length === 1 ? '' : 's'} · unlimited`} actions={<><Segmented label="Show" value={show} onChange={setShow} options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} /><button className="btn-primary" onClick={() => setEditor('new')}><Plus size={15} />New project</button></>} />
@@ -153,9 +159,10 @@ export function ProjectsManagePage() {
         <div className="flex items-start justify-between gap-2"><Link to={'/project/' + p.id} className="flex items-center gap-2.5 font-medium text-ink-50 hover:underline min-w-0"><ProjectIcon name={p.icon} size={p.icon === 'circle' ? 9 : 16} color={p.color} /><span className="truncate">{p.name}</span></Link><span className="chip capitalize">{p.status.replace('_', ' ')}</span></div>
         <div className="flex items-center gap-2"><Progress pct={pr.pct} className="flex-1" /><span className="text-xs text-ink-500 tabular-nums">{pr.done}/{pr.total}</span></div>
         <div className="flex items-center justify-between text-xs text-ink-500"><span>{folders.find(f => f.id === p.folderId)?.name ?? 'No folder'}{p.targetDate && ` · due ${formatDate(p.targetDate, prefs.dateFormat)}`}</span>
-          <div className="flex gap-1"><button className="btn-ghost !h-7 text-xs" onClick={() => setEditor(p.id)}>Edit</button>{p.status === 'archived' && <button className="btn-ghost !h-7 text-xs" onClick={() => { updateProject(p.id, { status: 'active' }); toast('Project restored') }}>Unarchive</button>}</div></div>
+          <div className="flex gap-1"><button className="btn-ghost !h-7 text-xs" onClick={() => setEditor(p.id)}>Edit</button><button className="btn-ghost !h-7 text-xs" onClick={() => setDup(p.id)}>Duplicate</button>{p.status === 'archived' && <button className="btn-ghost !h-7 text-xs" onClick={() => { updateProject(p.id, { status: 'active' }); toast('Project restored') }}>Unarchive</button>}</div></div>
       </div> })}</div>}
     {editor && <ProjectEditor project={editor === 'new' ? undefined : projects.find(p => p.id === editor)} onClose={() => setEditor(null)} />}
+    {dup && projects.find(p => p.id === dup) && <DuplicateProjectDialog project={projects.find(p => p.id === dup)!} onClose={() => setDup(null)} />}
   </>
 }
 
