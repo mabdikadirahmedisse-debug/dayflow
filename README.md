@@ -39,7 +39,7 @@ read and write their own rows.
 1. Create a project at supabase.com (free plan).
 2. Apply **`supabase/migrations/20261220000000_cloud_hardening.sql`**, either with the approval-gated
    GitHub workflow `.github/workflows/supabase-migrate.yml` (no pasting; setup steps are at the top of that
-   file and in HANDOVER.md; it needs two approvals and never shows anyone the password) or in the SQL editor. It works on an empty project and on one that already ran the old v1 schema,
+   file, in HANDOVER.md and step by step in `docs/connect-supabase.md`; it needs two approvals and never shows anyone the password) or in the SQL editor. It works on an empty project and on one that already ran the old v1 schema,
    can be run more than once, never deletes data, and stops without changing anything if a DAYFLOW-named
    table looks like it belongs to another app. `supabase/checks/verify.sql` is read-only: it reads system
    catalogs only (never your rows) inside a read-only transaction.

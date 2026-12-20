@@ -486,13 +486,14 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
 
 **Done in code:**
 
-- `supabase/schema.sql`:
-  - A `preferences` table and a `profiles` view.
-  - One table per collection: `tasks, projects, project_folders, project_sections, labels, saved_filters, task_completions, events, habits, habit_completions, note_folders, notes, budget_categories, finance_transactions, budgets, savings_goals, goals, notifications`.
-  - Each table has `id uuid` primary key, `user_id` (default `auth.uid()`), `data jsonb`, `deleted`, `updated_at`, and `synced_at` (set by a trigger).
-  - **RLS** is enabled on every table with an "own rows" policy (`user_id = auth.uid()`).
+- `supabase/migrations/20261220000000_cloud_hardening.sql` (`supabase/schema.sql` only points to it):
+  - A `preferences` table (one row per user).
+  - One table per collection: `tasks, projects, project_folders, project_sections, labels, saved_filters, task_completions, events, habits, habit_completions, note_folders, notes, budget_categories, finance_transactions, budgets, savings_goals, goals, notifications, activity_log`.
+  - Each table has `id uuid` primary key, `user_id` (default `auth.uid()`), `data jsonb`, `deleted`, `updated_at`, and `synced_at` (set by the guard trigger).
+  - **RLS** is enabled on every table, with "own rows" select/insert/update policies (`auth.uid() = user_id`).
   - The tables are added to the `supabase_realtime` publication.
   - `dayflow_delete_account()` is a `SECURITY DEFINER` function, so users can delete their own account.
+  - v1's broken `profiles` view is removed only if it exactly matches v1's.
   - Design note: subtasks and task–label links are stored inside the task JSON (`parentId`, `labelIds`) rather than in separate relationship tables.
 - Client and sync code: `src/lib/supabase.ts`, `src/lib/auth.ts`, `src/lib/sync.ts`.
 
@@ -585,6 +586,8 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
     - bumping the GitHub Actions versions
 
 ## Database migration workflow (approval-gated; off until the owner turns it on)
+
+Step-by-step, beginner-friendly instructions: **`docs/connect-supabase.md`**.
 
 `.github/workflows/supabase-migrate.yml` applies the migration without pasting SQL. Nothing in it runs until
 the owner makes these settings. Claude never sees or handles the password.
