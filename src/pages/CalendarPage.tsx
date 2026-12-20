@@ -9,16 +9,17 @@ import { openEvent, openTask, openQuickAdd } from '../lib/ui'
 import { cx } from '../lib/util'
 import { completeWithToast } from '../components/TaskItem'
 import { PageHeader, Segmented, Check3, PRIORITY_COLOR, toast, Empty } from '../components/ui'
+import { kv } from '../lib/kv'
 
 type V = 'day' | 'week' | 'month' | 'year' | 'agenda'
 const HOUR = 48
 
 export function CalendarPage() {
   const events = useData('events'), tasks = useData('tasks'); const prefs = usePrefs(); const today = useToday()
-  const [view, setView] = useState<V>(() => (localStorage.getItem('dayflow:calview') as V) || (window.innerWidth < 768 ? 'agenda' : 'week'))
+  const [view, setView] = useState<V>(() => (kv.get('dayflow:calview') as V) || (window.innerWidth < 768 ? 'agenda' : 'week'))
   const [cursor, setCursor] = useState(today)
   const [q, setQ] = useState('')
-  useEffect(() => localStorage.setItem('dayflow:calview', view), [view])
+  useEffect(() => kv.set('dayflow:calview', view), [view])
   const range = useMemo((): [string, string] => {
     if (view === 'day') return [cursor, cursor]
     if (view === 'week') { const s = startOfWeek(cursor, prefs.weekStart); return [s, addDays(s, 6)] }

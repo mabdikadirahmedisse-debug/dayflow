@@ -12,6 +12,7 @@ import { ProjectEditor } from './ProjectEditor'
 import { ProjectIcon } from './icons'
 import { Menu, MenuItem, MenuSep, confirmDialog, toast, Spinner, promptDialog } from './ui'
 import { Logo } from './Logo'
+import { kv } from '../lib/kv'
 
 function Item({ to, icon, label, count, end, onNav, danger }: { to: string; icon: ReactNode; label: string; count?: number; end?: boolean; onNav?: () => void; danger?: boolean }) {
   return <NavLink to={to} end={end} onClick={onNav} className={({ isActive }) => cx('flex items-center gap-3 rounded-lg px-2.5 h-8 text-[13.5px] transition-colors', isActive ? 'bg-ink-800 text-ink-50' : 'text-ink-400 hover:text-ink-100 hover:bg-ink-900')}>
@@ -19,11 +20,11 @@ function Item({ to, icon, label, count, end, onNav, danger }: { to: string; icon
   </NavLink>
 }
 function Group({ title, children, action, defaultOpen = true }: { title: string; children: ReactNode; action?: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(() => localStorage.getItem('dayflow:nav:' + title) !== '0')
+  const [open, setOpen] = useState(() => kv.get('dayflow:nav:' + title) !== '0')
   void defaultOpen
   return <div className="mt-5">
     <div className="flex items-center justify-between px-2.5 mb-1 group">
-      <button className="flex items-center gap-1 text-[10.5px] uppercase tracking-[0.16em] text-ink-500 hover:text-ink-300" onClick={() => { setOpen(!open); localStorage.setItem('dayflow:nav:' + title, open ? '0' : '1') }} aria-expanded={open}>{title}{open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}</button>
+      <button className="flex items-center gap-1 text-[10.5px] uppercase tracking-[0.16em] text-ink-500 hover:text-ink-300" onClick={() => { setOpen(!open); kv.set('dayflow:nav:' + title, open ? '0' : '1') }} aria-expanded={open}>{title}{open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}</button>
       {action}
     </div>
     {open && <div className="space-y-0.5">{children}</div>}

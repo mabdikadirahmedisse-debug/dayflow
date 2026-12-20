@@ -12,13 +12,14 @@ import { QuickAddForm } from './QuickAdd'
 import { useSelectGesture, SelectBox } from './Selection'
 import { startSelecting, toggleSelect, useSelection } from '../lib/selection'
 import { Empty, Menu, MenuItem, MenuSep, confirmDialog, toast, Check3, PRIORITY_COLOR, Segmented } from './ui'
+import { kv } from '../lib/kv'
 
 export type ViewMode = 'list' | 'board' | 'calendar' | 'table'
 interface ViewCfg { view: ViewMode; sort: SortMode; showDone: boolean }
 function useViewCfg(key: string, def: Partial<ViewCfg>): [ViewCfg, (p: Partial<ViewCfg>) => void] {
   const k = 'dayflow:view:' + key
-  const [cfg, set] = useState<ViewCfg>(() => ({ view: 'list', sort: 'manual', showDone: false, ...def, ...JSON.parse(localStorage.getItem(k) ?? '{}') }))
-  return [cfg, p => set(c => { const n = { ...c, ...p }; localStorage.setItem(k, JSON.stringify(n)); return n })]
+  const [cfg, set] = useState<ViewCfg>(() => ({ view: 'list', sort: 'manual', showDone: false, ...def, ...JSON.parse(kv.get(k) ?? '{}') }))
+  return [cfg, p => set(c => { const n = { ...c, ...p }; kv.set(k, JSON.stringify(n)); return n })]
 }
 
 /** Shared container: every view renders the same underlying task records. */

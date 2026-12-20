@@ -1,5 +1,5 @@
 import { useEffect, lazy, Suspense } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { BrowserRouter, MemoryRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useAuth, initAuth, signOut } from './lib/auth'
 import { usePrefs, useStore } from './lib/store'
 import { useBootState, bootstrap } from './lib/sync'
@@ -84,7 +84,7 @@ function Public({ children }: { children: JSX.Element }) {
 function ResetGuard() { return useAuth() === 'unconfigured' ? <NotConnectedPage /> : <ResetPage /> }
 
 export default function App() {
-  return <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '') || undefined}><ToastHost><Theme />
+  return <Router><ToastHost><Theme />
     <Routes>
       <Route path="/login" element={<Public><LoginPage /></Public>} />
       <Route path="/signup" element={<Public><SignupPage /></Public>} />
@@ -103,5 +103,12 @@ export default function App() {
       </Route>
     </Routes>
     <ConfirmHost />
-  </ToastHost></BrowserRouter>
+  </ToastHost></Router>
+}
+/** Preview builds (VITE_PREVIEW=true) are hosted inside another page, where the address bar can't carry
+ *  DAYFLOW's own paths, so they keep navigation in memory. Everything else uses real URLs. */
+function Router({ children }: { children: JSX.Element }) {
+  return import.meta.env.VITE_PREVIEW === 'true'
+    ? <MemoryRouter>{children}</MemoryRouter>
+    : <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, '') || undefined}>{children}</BrowserRouter>
 }

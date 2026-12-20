@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "e2e": "node tests/e2e.cjs",
-    "test:db": "bash tests/db/run.sh"
+    "test:db": "bash tests/db/run.sh",
+    "build:preview": "VITE_PREVIEW=true VITE_ALLOW_LOCAL_MODE=true BASE_PATH=./ vite build --outDir preview-dist"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",

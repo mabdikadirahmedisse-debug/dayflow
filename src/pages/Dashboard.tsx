@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react'
+import { ReactNode, Suspense, lazy, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, CalendarCheck2, CalendarRange, CalendarDays, Hash, Repeat2, Wallet, Target, Sparkles, Settings2, ArrowRight, Check, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react'
 import { useData, usePrefs, useStore, setPrefs } from '../lib/store'
@@ -13,6 +13,8 @@ import { TaskItem } from '../components/TaskItem'
 import { QuickAddForm } from '../components/QuickAdd'
 import { Progress, Modal } from '../components/ui'
 import { ProjectIcon } from '../components/icons'
+// Preview builds only; the public build leaves this out entirely.
+const PreviewCard = import.meta.env.VITE_PREVIEW === 'true' ? lazy(() => import('../preview/PreviewCard')) : null
 
 const NAMES: Record<WidgetId, string> = { quickadd: 'Quick add', today: 'Today’s tasks', overdue: 'Overdue', upcoming: 'Upcoming deadlines', calendar: 'Calendar preview', projects: 'Project progress', habits: 'Habits today', goals: 'Active goals', finance: 'Finance overview', summary: 'Productivity summary' }
 function W({ title, icon, to, children, span }: { title: string; icon: ReactNode; to?: string; children: ReactNode; span?: boolean }) {
@@ -59,6 +61,7 @@ export function Dashboard() {
     </div>{(week || prevWeek) ? <div className="text-xs text-ink-500 text-center mt-4">{week >= prevWeek ? `${week - prevWeek} more` : `${prevWeek - week} fewer`} completions than the previous 7 days ({prevWeek}).</div> : null}</W>,
   }
   return <>
+    {PreviewCard && <Suspense fallback={null}><PreviewCard /></Suspense>}
     <div className="flex flex-wrap items-end justify-between gap-3 mb-8">
       <div><div className="text-xs uppercase tracking-[0.2em] text-ink-500">{WD_LONG[weekday(today)]} · {formatDate(today, prefs.dateFormat)}</div><h1 className="h-display text-3xl md:text-4xl mt-2">{greet}{profile?.name ? `, ${profile.name.split(' ')[0]}` : ''}.</h1>
         <p className="text-sm text-ink-400 mt-2">{todayT.length + overdue.length === 0 ? 'Your day is clear.' : `${todayT.length} task${todayT.length === 1 ? '' : 's'} today${overdue.length ? ` · ${overdue.length} overdue` : ''}.`}</p></div>
