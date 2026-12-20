@@ -1,0 +1,77 @@
+# Applies DAYFLOW's database migration to YOUR Supabase project, only after you approve it.
+# Nobody needs to paste SQL into the dashboard, and no one (including Claude) ever sees the password.
+#
+# It does nothing at all until you turn it on. To turn it on (all in GitHub → Settings):
+#   1. Environments → New environment "supabase-production"
+#        → Required reviewers: add yourself (free on public repositories)
+#        → Deployment branches and tags: "Selected", add the tag rule  db-migrate-*  and the branch  main
+#        → Environment secrets → SUPABASE_DB_URL = the "Session pooler" connection string from
+#          Supabase → Connect (it contains your database password; it stays encrypted in GitHub)
+#   2. Secrets and variables → Actions → Variables → DAYFLOW_DB_AUTOMATION = on
+#   3. Start a run: push a tag named db-migrate-<anything> on the commit to apply
+#      (or, once this file is on main: Actions → "Supabase migration" → Run workflow).
+#
+# Each run then waits for your approval twice:
+#   check  → reads only system catalogs inside a read-only session (no user rows, no changes);
+#            read its output, then
+#   apply  → runs the migration in one transaction (all or nothing; it stops by itself before
+#            changing anything if your tables don't look like DAYFLOW's), then repeats the check.
+# Rejecting either approval stops the run; nothing is changed.
+name: Supabase migration
+
+on:
+  push:
+    tags: ['db-migrate-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-migration
+  cancel-in-progress: false
+
+env:
+  MIGRATION: supabase/migrations/20261220000000_cloud_hardening.sql
+  CHECK: supabase/checks/verify.sql
+  PGSSLMODE: require
+  PGCONNECT_TIMEOUT: '20'
+
+jobs:
+  check:
+    name: Read-only check (needs your approval)
+    if: vars.DAYFLOW_DB_AUTOMATION == 'on'
+    runs-on: ubuntu-latest
+    environment: supabase-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stop if the connection string is missing
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          [ -n "$SUPABASE_DB_URL" ] || { echo "::error::Add the SUPABASE_DB_URL secret to the supabase-production environment."; exit 1; }
+          psql --version
+      - name: Status (server-enforced read-only)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on -c statement_timeout=60s
+        run: psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -f "$CHECK"
+
+  apply:
+    name: Apply migration (needs your approval)
+    needs: check
+    runs-on: ubuntu-latest
+    environment: supabase-production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply (one transaction; any error rolls everything back)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          # Give up rather than wait behind app traffic; a timeout rolls back and changes nothing.
+          PGOPTIONS: -c lock_timeout=10s -c statement_timeout=5min
+        run: psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION"
+      - name: Status after the migration (read-only)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          PGOPTIONS: -c default_transaction_read_only=on
+        run: psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -f "$CHECK"

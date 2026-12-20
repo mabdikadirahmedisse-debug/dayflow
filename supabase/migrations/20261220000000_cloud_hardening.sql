@@ -7,26 +7,36 @@
 --   * on tables with an incompatible shape it stops before changing anything (one transaction).
 -- It can be run more than once.
 --
--- Non-destructive: no table, column or row is deleted or rewritten. The only object dropped is
--- the unused public.profiles view (a view stores no data). Policies and triggers are replaced.
--- The new size limits are added NOT VALID, so rows that already exist are never checked or rejected.
+-- What it changes (and nothing else):
+--   Tables     Creates the 20 DAYFLOW tables that don't exist yet (public.preferences + 19 collection
+--              tables, incl. public.activity_log). On existing DAYFLOW tables it only ADDS missing
+--              columns (data, deleted, updated_at, synced_at; display_name, prefs, updated_at on
+--              preferences), indexes, a guard trigger and NOT VALID size limits. No table, column or
+--              row is deleted or renamed, existing values are not edited, and existing rows are not
+--              re-checked against the size limits. (If a table lacks synced_at, adding it fills that
+--              column for every row, which briefly locks that table; on a v1 schema it already exists.)
+--   Server     "Newest edit wins" per record (an older update is ignored and re-sent to the device);
+--   rules      timestamps more than 5 minutes in the future are clamped; deleted rows keep no data;
+--              rows can't change owner; rows over 256 KB (64 KB for settings) are refused.
+--   RLS        Turned on for every DAYFLOW table. EVERY existing policy on these 20 tables is dropped,
+--              whatever its name, and replaced by "own rows" select/insert/update for signed-in users
+--              (policies are combined with OR, so one leftover open policy would expose all rows).
+--   Grants     On these 20 tables: all access removed from PUBLIC, anon and authenticated; then
+--              authenticated gets select, insert, update (no delete: the app uses tombstones).
+--              service_role and postgres (dashboard, backups) are not changed.
+--   Realtime   Adds the DAYFLOW tables to the supabase_realtime publication (if it lists tables).
+--   Functions  Creates/replaces public.dayflow_guard_preferences, public.dayflow_guard_row,
+--              public.touch_synced_at (kept for v1 compatibility) and public.delete_my_account
+--              (callable by signed-in users only; deletes only the caller's rows and account).
+--   Removed    Old v1 triggers <table>_touch, and the v1 view public.profiles — only if it is
+--              DAYFLOW's own broken view; any other "profiles" table or view is left alone.
 --
--- What it changes:
---   1. Conflict handling on the server: an update older than the stored row is ignored ("newest
---      edit wins" per record), and the row is re-sent to the device that sent the stale copy.
---   2. Clock-skew protection: timestamps more than 5 minutes in the future are clamped.
---   3. Tombstones: deleted rows never keep their data.
---   4. Abuse protection: per-row size limits.
---   5. Tighter access: policies apply to signed-in users only; anonymous visitors have no table
---      access; rows can't change owner; the app can't hard-delete rows (it uses tombstones).
---   6. Fixed search_path on every function (Supabase security advisor recommendation).
---   7. Removes the broken public.profiles view (the app does not use it).
---   8. Adds public.activity_log: each account's private change history (same rules as every
---      other collection table: own rows only, no hard deletes).
+-- Safety: it first checks every existing DAYFLOW-named table. If one has an incompatible shape, is
+-- not a table, or lacks a data column (so it may belong to another app), it stops with a clear
+-- message before changing anything. Everything runs in one transaction: it applies completely or
+-- not at all. Running it again changes nothing further.
 
 begin;
-
-create extension if not exists pgcrypto;
 
 -- ---------------------------------------------------------------- compatibility check (changes nothing)
 -- If a DAYFLOW table already exists with a shape this migration can't safely upgrade, stop here.
@@ -53,6 +63,9 @@ begin
     end loop;
     if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'id') then
       problems := problems || format('public.%s has no id column', t);
+    end if;
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'data') then
+      problems := problems || format('public.%s has no data column, so it may belong to another app', t);
     end if;
     if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = t and column_name = 'user_id') then
       problems := problems || format('public.%s has no user_id column, so row owners are unknown', t);
@@ -230,11 +243,18 @@ create index if not exists tasks_parent on public.tasks ((data->>'parentId'));
 create index if not exists tasks_project on public.tasks ((data->>'projectId'));
 
 -- ---------------------------------------------------------------- unused, broken view
--- It joined auth.users, which signed-in users may not read, so every query to it failed.
-drop view if exists public.profiles;
+-- schema.sql v1 created a view public.profiles joining auth.users, which signed-in users may not read,
+-- so every query to it failed. Drop it only if it is exactly that view: a "profiles" table or view
+-- belonging to anything else is left untouched.
+do $$ begin
+  if exists (select 1 from pg_views where schemaname = 'public' and viewname = 'profiles'
+             and definition ilike '%preferences%' and definition ilike '%auth.users%' and definition ilike '%display_name%') then
+    drop view public.profiles;
+  end if;
+end $$;
 
 -- ---------------------------------------------------------------- account deletion
--- Removes the caller's auth user; ON DELETE CASCADE removes every row they own.
+-- Removes the caller's rows and auth user. Nobody can delete anyone else's account.
 create or replace function public.delete_my_account() returns void
 language plpgsql security definer set search_path = '' as $$
 declare me uuid := auth.uid(); t text;

@@ -18,7 +18,7 @@ run() { # db, files...
   local db=$1; shift
   for f in "$@"; do "${PSQL[@]}" -d "$db" -f "$f" 2>&1 | sed -n 's/^.*NOTICE:  \(ok - \)/\1/p; /ERROR\|FAIL/p'; [ "${PIPESTATUS[0]}" = 0 ] || { echo "✗ failed in $(basename "$f") ($db)"; exit 1; }; done
 }
-cp "$ROOT"/tests/db/*.sql "$ROOT"/tests/db/fixtures/*.sql "$MIG" "$TMP/"; chmod a+r "$TMP"/*.sql
+cp "$ROOT"/tests/db/*.sql "$ROOT"/tests/db/fixtures/*.sql "$MIG" "$ROOT/supabase/checks/verify.sql" "$TMP/"; chmod a+r "$TMP"/*.sql
 S="$TMP/supabase-stub.sql" H="$TMP/helpers.sql" M="$TMP/$(basename "$MIG")"
 
 echo "• Scenario 1: existing v1 schema with data → migration (twice) → checks"
@@ -47,7 +47,7 @@ echo "• Scenario 4: incompatible existing table → migration must stop and ch
 run incompatible "$S" "$H" "$TMP/legacy-incompatible.sql"
 before=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
 if out=$("${PSQL[@]}" -d incompatible -f "$M" 2>&1); then echo "FAIL: migration ran on an incompatible table"; exit 1; fi
-echo "$out" | grep -q "DAYFLOW migration stopped before changing anything: public.tasks.id is text (expected uuid); public.tasks has no user_id column" \
+echo "$out" | grep -q "DAYFLOW migration stopped before changing anything: public.tasks.id is text (expected uuid); public.tasks has no data column, so it may belong to another app; public.tasks has no user_id column" \
   && echo "ok - stopped with a clear message naming the problems" || { echo "FAIL: unexpected error: $out"; exit 1; }
 after=$("${PSQL[@]}" -d incompatible -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
 kept=$("${PSQL[@]}" -d incompatible -At -c "select title from public.tasks where id='t1'")
@@ -74,4 +74,29 @@ if out=$("${PSQL[@]}" -d viewname -f "$M" 2>&1); then echo "FAIL: migration ran 
 echo "$out" | grep -q "public.goals exists but is not a table" && echo "ok - stopped with a clear message" || { echo "FAIL: unexpected error: $out"; exit 1; }
 after=$("${PSQL[@]}" -d viewname -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
 [ "$before" = "$after" ] && echo "ok - nothing was created" || { echo "FAIL: database changed"; exit 1; }
+echo "• Scenario 8: the project has its own profiles table and its own unrelated profiles view → both kept"
+"${PSQL[@]}" -d postgres -c 'create database ownprofiles'
+run ownprofiles "$S" "$H"
+"${PSQL[@]}" -d ownprofiles -c "create table public.profiles (id uuid primary key, username text)" -c "insert into public.profiles values ('cccccccc-0000-0000-0000-000000000003', 'keep me')"
+run ownprofiles "$M" "$M"
+[ "$("${PSQL[@]}" -d ownprofiles -At -c "select username from public.profiles")" = "keep me" ] && echo "ok - a profiles table belonging to the project is kept, and the migration still succeeds" || { echo "FAIL: profiles table changed"; exit 1; }
+"${PSQL[@]}" -d postgres -c 'create database ownview'
+run ownview "$S" "$H"
+"${PSQL[@]}" -d ownview -c "create view public.profiles as select 1 as id"
+run ownview "$M"
+[ "$("${PSQL[@]}" -d ownview -At -c "select count(*) from pg_views where schemaname='public' and viewname='profiles'")" = 1 ] && echo "ok - an unrelated profiles view is kept" || { echo "FAIL: unrelated view removed"; exit 1; }
+
+echo "• Scenario 9: a DAYFLOW-named table that belongs to another app (no data column) → stop, change nothing"
+"${PSQL[@]}" -d postgres -c 'create database otherapp'
+run otherapp "$S" "$H"
+"${PSQL[@]}" -d otherapp -c "create table public.notes (id uuid primary key, user_id uuid, body text)" -c "insert into public.notes values (gen_random_uuid(), null, 'keep me')"
+before=$("${PSQL[@]}" -d otherapp -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+if out=$("${PSQL[@]}" -d otherapp -f "$M" 2>&1); then echo "FAIL: migration ran over another app's table"; exit 1; fi
+echo "$out" | grep -q "public.notes has no data column, so it may belong to another app" && echo "ok - stopped with a clear message" || { echo "FAIL: unexpected error: $out"; exit 1; }
+after=$("${PSQL[@]}" -d otherapp -At -c "select count(*) from pg_class where relnamespace='public'::regnamespace")
+rls=$("${PSQL[@]}" -d otherapp -At -c "select relrowsecurity from pg_class where oid='public.notes'::regclass")
+[ "$before" = "$after" ] && [ "$rls" = f ] && echo "ok - nothing was created or changed" || { echo "FAIL: database changed"; exit 1; }
+
+echo "• Scenario 10: verify.sql is read-only (runs inside a read-only session on a migrated database)"
+"${PSQL[@]}" -d upgrade -c "set default_transaction_read_only = on" -f "$TMP/verify.sql" >/dev/null && echo "ok - verify.sql runs with the server refusing all writes" || { echo "FAIL: verify.sql"; exit 1; }
 echo "✓ database tests passed"

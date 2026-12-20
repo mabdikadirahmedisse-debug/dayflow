@@ -37,9 +37,12 @@ read and write their own rows.
 
 ### Setting up Supabase (free tier)
 1. Create a project at supabase.com (free plan).
-2. In the SQL editor run **`supabase/migrations/20261220000000_cloud_hardening.sql`**. It works on an empty
-   project and on one that already ran the old v1 schema, can be run more than once and never deletes data.
-   `supabase/checks/verify.sql` shows what is installed without changing anything.
+2. Apply **`supabase/migrations/20261220000000_cloud_hardening.sql`**, either with the approval-gated
+   GitHub workflow `.github/workflows/supabase-migrate.yml` (no pasting; setup steps are at the top of that
+   file) or in the SQL editor. It works on an empty project and on one that already ran the old v1 schema,
+   can be run more than once, never deletes data, and stops without changing anything if a DAYFLOW-named
+   table looks like it belongs to another app. `supabase/checks/verify.sql` is read-only: it reads system
+   catalogs only (never your rows) inside a read-only transaction.
 3. Put the project URL and the **anon/publishable** key in the GitHub repository variables
    `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` (or in `.env` locally). Never the service_role key.
 4. Authentication → URL Configuration: set the Site URL to the site address and add it (and `<site>/reset`)

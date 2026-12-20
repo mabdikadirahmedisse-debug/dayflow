@@ -499,7 +499,7 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
 **Remaining, in order:**
 
 1. The owner creates a free Supabase project at https://supabase.com: Free plan, no card. **The database password stays with the owner. Never paste it into chat or code.**
-2. Run `supabase/migrations/20261220000000_cloud_hardening.sql` in the Supabase **SQL Editor** (see the 2026-12-20 update).
+2. Apply `supabase/migrations/20261220000000_cloud_hardening.sql`: preferably with the approval-gated workflow `.github/workflows/supabase-migrate.yml` (the owner adds the `SUPABASE_DB_URL` secret to a `supabase-production` environment with themselves as required reviewer, sets the variable `DAYFLOW_DB_AUTOMATION=on`, pushes a `db-migrate-*` tag, then approves the read-only check and the apply), or in the Supabase **SQL Editor**.
 3. Get the **Project URL** and the **anon public key** from Project Settings → API. Never use the **service_role** key anywhere in this project.
 4. In GitHub, open Settings → Secrets and variables → Actions → **Variables** tab, and add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Re-run the deploy workflow.
 5. In Supabase, open Authentication → URL Configuration:
