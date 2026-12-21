@@ -1,0 +1,42 @@
+# Keeps the free Supabase project from being paused for inactivity (Supabase pauses free projects after
+# about 7 days without activity). Twice a week it sends two harmless read requests with the PUBLIC
+# publishable key (repository variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY). It never reads or
+# changes user data: row-level security and revoked anon access mean the table request is refused.
+# If the project is already paused or unreachable, the run fails and GitHub emails the repository owner.
+# Note: GitHub turns off scheduled workflows in public repositories after 60 days without repository
+# activity. It emails first; re-enable with one click under Actions → Keep Supabase awake.
+name: Keep Supabase awake
+
+on:
+  schedule:
+    - cron: '17 6 * * 1,4' # Mondays and Thursdays, 06:17 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Ping the Supabase project (public key only, no user data)
+        env:
+          SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          SUPABASE_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          set -u
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_KEY" ]; then
+            echo "::error::Repository variables VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are not set."; exit 1
+          fi
+          case "$SUPABASE_KEY" in sb_secret_*) echo "::error::VITE_SUPABASE_ANON_KEY holds a secret key. Use the publishable key."; exit 1;; esac
+          ping() {
+            code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -H "apikey: $SUPABASE_KEY" "$SUPABASE_URL$1") || code=000
+            echo "$1 -> HTTP $code"
+            # Any answer from Supabase counts as activity. 5xx, 540 (project paused) or no answer means trouble.
+            [ "$code" != 000 ] && [ "$code" -lt 500 ]
+          }
+          ok=yes
+          ping /auth/v1/health || ok=no
+          ping '/rest/v1/preferences?select=user_id&limit=1' || ok=no
+          [ "$ok" = yes ] || { echo "::error::Supabase did not answer normally. The project may be paused: restore it from the Supabase dashboard."; exit 1; }
+          echo "Supabase answered; the project stays active."

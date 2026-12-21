@@ -228,3 +228,14 @@ describe('guard script (made-up connection strings, no network)', () => {
     expect(run({ ...base, PLAN_CHECK: '0'.repeat(64) })).not.toBe(0)
   })
 })
+
+describe('keep-alive workflow', () => {
+  const ka = parse(readFileSync('.github/workflows/supabase-keepalive.yml', 'utf8'))
+  it('runs on a schedule at least twice a week, with no token permissions and no secrets', () => {
+    expect(ka.on.schedule[0].cron).toMatch(/ \* \* [0-6](,[0-6])+$/)
+    expect(ka.permissions).toEqual({})
+    expect(JSON.stringify(ka)).not.toMatch(/secrets\./)
+    expect(JSON.stringify(ka)).not.toMatch(/SUPABASE_DB_URL/)
+  })
+})
+
