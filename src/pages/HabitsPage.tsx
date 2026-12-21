@@ -32,7 +32,7 @@ export function HabitsPage() {
             <div className="flex sm:hidden gap-1 mt-2 pl-[18px]">{week.map(d => <DayDot key={d} h={h} d={d} today={today} small />)}</div>
           </button>
           {week.map(d => <div key={d} className="hidden sm:flex justify-center"><DayDot h={h} d={d} today={today} /></div>)}
-          <div className="hidden sm:flex flex-col items-center text-xs"><span className="flex items-center gap-1 text-ink-100 tabular-nums"><Flame size={13} className={st.streak ? 'text-accent' : 'text-ink-600'} />{st.streak}</span><span className="text-[10px] text-ink-500">{st.unit === 'week' ? 'weeks' : 'days'}</span></div>
+          <div className="hidden sm:flex flex-col items-center text-xs"><span className="flex items-center gap-1 text-ink-100 tabular-nums"><Flame size={13} className={st.streak ? 'text-accent' : 'text-ink-500'} />{st.streak}</span><span className="text-[10px] text-ink-500">{st.unit === 'week' ? 'weeks' : 'days'}</span></div>
           <Menu label="Habit actions" trigger={o => <button className="btn-icon" onClick={o} aria-label={`Actions for ${h.name}`}><MoreHorizontal size={15} /></button>}>{c => <>
             <MenuItem icon={<Pencil size={14} />} onClick={() => { c(); setEdit(h) }}>Edit</MenuItem>
             <MenuItem icon={h.paused ? <Play size={14} /> : <Pause size={14} />} onClick={() => { c(); saveHabit({ ...h, paused: !h.paused }); toast(h.paused ? 'Habit resumed' : 'Habit paused — streak reminders stop', { undo: true }) }}>{h.paused ? 'Resume' : 'Pause'}</MenuItem>

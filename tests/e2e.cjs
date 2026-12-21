@@ -1,5 +1,8 @@
 // End-to-end workflow test. Run `npm run build && npm run preview` (port 4173), then `npm run e2e`.
-// Note: assertions on concrete dates assume the reference date 2026-12-19 used when this suite was written.
+// Dates: the browser clock starts at the suite's reference date (2026-12-19, local noon) and then runs
+// normally, so date assertions give the same result on any day the suite is run.
+// The app must be built with VITE_ALLOW_LOCAL_MODE=true (device-only test accounts).
+const REF_TIME = new Date(2026, 11, 19, 12, 0, 0)
 const { chromium, devices } = require('playwright')
 const URL = process.env.DAYFLOW_URL || 'http://localhost:4173'
 const SHOT = (process.env.SHOT_DIR || require('os').tmpdir()) + '/'
@@ -9,6 +12,7 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
 ;(async () => {
   const b = await chromium.launch()
   const ctx = await b.newContext({ viewport: { width: 1360, height: 900 } })
+  await ctx.clock.install({ time: REF_TIME })
   const p = await ctx.newPage(); p.setDefaultTimeout(8000); const errors = []
   p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   const step = async (name, fn) => { console.log('•', name); try { await fn() } catch (e) { fail++; console.log('  ✗ THREW', e.message.split('\n')[0]); await p.screenshot({ path: SHOT + 'fail-' + name.replace(/\W+/g, '_') + '.png' }) } }
@@ -102,7 +106,8 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     await p.click('button:has-text("List")')
   })
   await step('filters and labels', async () => {
-    await p.goto(URL + '/filters'); await p.click('[data-testid=new-filter]'); await p.fill('[data-testid=filter-name]', 'Important'); await p.fill('[data-testid=filter-query]', '(p1 | p2) & !completed')
+    await p.goto(URL + '/filters'); await p.click('[data-testid=new-filter]'); await p.fill('[data-testid=filter-name]', 'Important'); await p.click('[data-testid=filter-query]'); await p.keyboard.type('(p1 | p2) & !completed', { delay: 25 })
+    ok(await p.inputValue('[data-testid=filter-name]') === 'Important' && await p.inputValue('[data-testid=filter-query]') === '(p1 | p2) & !completed', 'typing in a dialog\'s second field stays in that field')
     await p.click('[data-testid=filter-save]'); await p.click('text=Important'); ok(await p.locator('text=Study mathematics').first().isVisible(), 'saved filter returns matching task')
     await p.goto(URL + '/filters'); await p.click('[data-testid=new-label]'); await p.fill('[data-testid=label-name]', 'waiting'); await p.click('[data-testid=label-save]')
     ok((await data(p)).labels.some(l => l.name === 'waiting'), 'label created')
@@ -165,7 +170,7 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     ok((await data(p)).tasks.some(t => t.title === 'Offline task'), 'task created offline'); await ctx.setOffline(false)
   })
   await step('mobile layout', async () => {
-    const m = await b.newContext({ ...devices['iPhone 13'] }); const mp = await m.newPage()
+    const m = await b.newContext({ ...devices['iPhone 13'] }); await m.clock.install({ time: REF_TIME }); const mp = await m.newPage()
     const state = await p.evaluate(() => JSON.stringify(localStorage)); await mp.goto(URL + '/login'); await mp.evaluate(s => { const o = JSON.parse(s); for (const k in o) localStorage.setItem(k, o[k]) }, state)
     await mp.goto(URL + '/today'); await mp.waitForTimeout(300)
     ok(await mp.locator('[data-testid=mobile-add]').isVisible(), 'mobile bottom nav visible'); await mp.screenshot({ path: SHOT + 'mobile-today.png' })
@@ -173,6 +178,114 @@ const data = async p => { await p.waitForTimeout(250); return p.evaluate(() => {
     await mp.screenshot({ path: SHOT + 'mobile-quickadd.png' }); ok(await mp.evaluate(() => { const id = localStorage.getItem('dayflow:session'); return JSON.parse(localStorage.getItem(`dayflow:${id}:data`)).tasks.some(t => t.title === 'Mobile task') }), 'task added on mobile'); await mp.keyboard.press('Escape')
     await mp.tap('button[aria-label="Open menu"]'); await mp.waitForTimeout(200); await mp.screenshot({ path: SHOT + 'mobile-menu.png' })
     await mp.goto(URL + '/calendar'); await mp.screenshot({ path: SHOT + 'mobile-calendar.png' }); await m.close()
+  })
+  const task = async title => (await data(p)).tasks.find(t => t.title === title)
+  const bulkTitles = ['Bulk one', 'Bulk two', 'Bulk three']
+  await step('multi-select and bulk actions', async () => {
+    for (const t of bulkTitles) { await quick(t + ' #Bulkproj'); await p.click('[role=dialog] [data-testid=quick-submit]'); await p.waitForTimeout(80); if (await p.locator('[data-testid=review-confirm]').isVisible()) await p.click('[data-testid=review-confirm]'); await p.keyboard.press('Escape'); await p.waitForTimeout(80) }
+    const proj = (await data(p)).projects.find(x => x.name === 'Bulkproj'); ok(!!proj, 'project created for bulk test')
+    await p.goto(URL + '/project/' + proj.id)
+    await p.click('[data-testid=select-mode]'); ok(await p.locator('[data-testid=bulk-bar]').isVisible(), '"Select" opens the bulk bar')
+    await p.click('button[aria-label="Open Bulk one"]'); await p.click('button[aria-label="Open Bulk three"]', { modifiers: ['Shift'] })
+    ok((await p.textContent('[data-testid=bulk-count]')).trim().startsWith('3'), 'click + Shift-click selects the range of 3')
+    ok(!(await p.locator('[role=dialog]').count()), 'clicking while selecting does not open the task')
+    await p.click('[data-testid=bulk-priority]'); await p.click('[role=menu] >> text=Priority 1')
+    ok((await Promise.all(bulkTitles.map(task))).every(t => t.priority === 1), 'bulk priority P1')
+    await p.click('[data-testid=bulk-labels]'); await p.click('[role=menu] >> text=@focus'); await p.keyboard.press('Escape')
+    const focus = (await data(p)).labels.find(l => l.name === 'focus')
+    ok((await Promise.all(bulkTitles.map(task))).every(t => t.labelIds.includes(focus.id)), 'bulk label added')
+    ok(await p.locator('[data-testid=bulk-bar]').isVisible(), 'selection kept after Escape closes a menu')
+    await p.click('[data-testid=bulk-date]'); await p.click('[role=menu] >> text=Tomorrow')
+    ok((await Promise.all(bulkTitles.map(task))).every(t => t.dueDate === '2026-12-20'), 'bulk reschedule to tomorrow')
+    await p.click('[data-testid=bulk-complete]'); await p.waitForTimeout(150)
+    ok((await Promise.all(bulkTitles.map(task))).every(t => t.completed), 'bulk complete')
+    ok(!(await p.locator('[data-testid=bulk-bar]').count()), 'selection cleared after completing')
+    await p.locator('[aria-live=polite] button:has-text("Undo")').last().click(); await p.waitForTimeout(150)
+    ok((await Promise.all(bulkTitles.map(task))).every(t => !t.completed), 'one Undo reopens all three')
+    await p.click('button[aria-label="Open Bulk one"]', { modifiers: ['Control'] }); await p.click('button[aria-label="Open Bulk two"]', { modifiers: ['Control'] })
+    ok((await p.textContent('[data-testid=bulk-count]')).trim().startsWith('2'), 'Ctrl-click selects individual tasks')
+    await p.click('[data-testid=bulk-delete]'); await p.click('[role=dialog] button:has-text("Delete 2 tasks")'); await p.waitForTimeout(150)
+    ok(!(await task('Bulk one')) && !(await task('Bulk two')) && !!(await task('Bulk three')), 'bulk delete removed exactly the selection')
+    await p.locator('[aria-live=polite] button:has-text("Undo")').last().click(); await p.waitForTimeout(150)
+    ok(!!(await task('Bulk one')) && !!(await task('Bulk two')), 'undo restored them')
+    await p.click('button[aria-label="Open Bulk three"]', { modifiers: ['Control'] }); await p.keyboard.press('Escape')
+    ok(!(await p.locator('[data-testid=bulk-bar]').count()), 'Escape clears the selection')
+    await p.click('button[aria-label="Open Bulk three"]', { modifiers: ['Control'] })
+    await p.click('[data-testid=bulk-move]'); await p.selectOption('[data-testid=bulk-move-project]', ''); await p.click('[data-testid=bulk-move-confirm]'); await p.waitForTimeout(150)
+    ok((await task('Bulk three')).projectId === null, 'bulk move to Inbox')
+    await p.screenshot({ path: SHOT + 'bulk.png' })
+  })
+  await step('activity history + restore', async () => {
+    await p.goto(URL + '/inbox'); await p.click('button[aria-label="Open Bulk three"]', { modifiers: ['Control'] })
+    await p.click('[data-testid=bulk-delete]'); await p.click('[role=dialog] button:has-text("Delete 1 task")'); await p.waitForTimeout(150)
+    ok(!(await task('Bulk three')), 'deleted')
+    await p.goto(URL + '/activity'); await p.waitForSelector('[data-testid=activity-entry]')
+    ok(await p.locator('[data-testid=activity-entry]').first().locator('text=Deleted 1 task').isVisible(), 'newest entry is the delete')
+    ok(await p.locator('[data-testid=activity-entry]:has-text("Set priority P1 on 3 tasks")').isVisible(), 'bulk priority is in the history')
+    await p.screenshot({ path: SHOT + 'activity.png' })
+    await p.locator('[data-testid=activity-entry]').first().locator('[data-testid=activity-restore]').click(); await p.waitForTimeout(150)
+    ok(!!(await task('Bulk three')), 'restored from Activity')
+    ok(await p.locator('[data-testid=activity-entry]').filter({ hasText: 'Deleted 1 task' }).locator('text=Restored').isVisible(), 'entry marked as restored')
+    const t = await task('Bulk three'); await p.goto(URL + '/inbox'); await p.click('button[aria-label="Open Bulk three"]')
+    ok(await p.locator('[data-testid=task-history]').isVisible(), 'task detail shows its history'); await p.keyboard.press('Escape')
+  })
+  await step('duplicate project', async () => {
+    const d0 = await data(p); const proj = d0.projects.find(x => x.name === 'Bulkproj')
+    await p.goto(URL + '/project/' + proj.id); await p.click('button[aria-label="Project actions"]'); await p.click('[role=menu] >> text=Duplicate…')
+    await p.fill('[data-testid=dup-name]', 'Bulkproj template'); await p.uncheck('[data-testid=dup-dates]'); await p.click('[data-testid=dup-confirm]')
+    await p.waitForURL(u => u.pathname.includes('/project/') && !u.pathname.endsWith(proj.id))
+    const d = await data(p); const copy = d.projects.find(x => x.name === 'Bulkproj template'); ok(!!copy, 'copy created and opened')
+    const orig = d.tasks.filter(t => t.projectId === proj.id), dup = d.tasks.filter(t => t.projectId === copy.id)
+    ok(dup.length === orig.filter(t => !t.completed).length && dup.length > 0, `copied ${dup.length} tasks`)
+    ok(dup.every(t => !orig.some(o => o.id === t.id) && t.dueDate === null), 'new ids, dates left out as chosen')
+    ok(JSON.stringify(orig) === JSON.stringify(d0.tasks.filter(t => t.projectId === proj.id)), 'original project unchanged')
+  })
+  await step('mobile: long-press selects, tap toggles', async () => {
+    const m = await b.newContext({ ...devices['Pixel 7'] }); await m.clock.install({ time: REF_TIME }); const mp = await m.newPage()
+    const state = await p.evaluate(() => JSON.stringify(localStorage)); await mp.goto(URL + '/login'); await mp.evaluate(s => { const o = JSON.parse(s); for (const k in o) localStorage.setItem(k, o[k]) }, state)
+    const proj = (await data(p)).projects.find(x => x.name === 'Bulkproj')
+    await mp.goto(URL + '/project/' + proj.id); await mp.waitForSelector('button[aria-label="Open Bulk one"]')
+    const box = await mp.locator('button[aria-label="Open Bulk one"]').boundingBox(); const cdp = await m.newCDPSession(mp)
+    const pt = [{ x: box.x + 20, y: box.y + box.height / 2 }]
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: pt }); await mp.waitForTimeout(700); await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await mp.waitForTimeout(200)
+    ok(await mp.locator('[data-testid=bulk-bar]').isVisible(), 'long-press starts selection')
+    ok(!(await mp.locator('[role=dialog]').count()), 'long-press does not open the task')
+    await mp.tap('button[aria-label="Open Bulk two"]'); await mp.waitForTimeout(100)
+    ok((await mp.textContent('[data-testid=bulk-count]')).trim().startsWith('2'), 'tap adds to the selection')
+    const bar = await mp.locator('[data-testid=bulk-bar]').boundingBox(); const vw = mp.viewportSize().width
+    ok(bar.x >= 0 && bar.x + bar.width <= vw, 'bulk bar fits the phone screen')
+    await mp.screenshot({ path: SHOT + 'mobile-bulk.png' })
+    const noSideScroll = () => mp.evaluate(() => [document.documentElement, document.getElementById('main')].every(el => !el || el.scrollWidth <= el.clientWidth + 1))
+    ok(await noSideScroll(), 'project page with the bulk bar has no sideways scrolling')
+    await mp.goto(URL + '/activity'); await mp.waitForSelector('[data-testid=activity-entry]'); await mp.screenshot({ path: SHOT + 'mobile-activity.png' })
+    ok(await noSideScroll(), 'Activity page fits the phone width')
+    const restore = await mp.locator('[data-testid=activity-restore]').first().boundingBox().catch(() => null)
+    ok(!restore || restore.height >= 32, 'Restore button is a comfortable touch target')
+    await m.close()
+  })
+  await step('hostile content and dangling links (import / other devices)', async () => {
+    const proj = (await data(p)).projects.find(x => x.name === 'Bulkproj')
+    await p.goto(URL + '/settings'); await p.waitForTimeout(800) // let pending saves finish so they can't overwrite the injected data
+    await p.evaluate(({ projId }) => {
+      const id = localStorage.getItem('dayflow:session'); const k = `dayflow:${id}:data`; const d = JSON.parse(localStorage.getItem(k))
+      const now = new Date().toISOString(); const base = { createdAt: now, updatedAt: now }
+      d.notes.push({ ...base, id: 'eeeeeeee-0000-4000-8000-000000000001', title: 'Hostile note', html: '<p>hello</p><form><img src=x onerror="window.__xss=1"></form><svg><animate onbegin="window.__xss=2" attributeName=x dur=1s></animate></svg><a href="javascript:window.__xss=3">bad link</a>', folderId: null, tags: [], pinned: true, archived: false, projectId: null, goalId: null })
+      const t = { ...base, description: '', dueDate: null, dueTime: null, durationMin: null, priority: 4, sectionId: null, parentId: null, labelIds: [], recurrence: null, reminders: [], comments: [], completed: false, completedAt: null, completedCount: 0, archived: false, order: 99, noteId: null }
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000002', title: 'Hostile link task', projectId: null, links: [{ id: 'l1', url: 'javascript:window.__xss=4', name: 'click me' }] })
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000003', title: 'Orphan of deleted project', projectId: 'ffffffff-0000-4000-8000-00000000dead', links: [] })
+      d.tasks.push({ ...t, id: 'eeeeeeee-0000-4000-8000-000000000004', title: 'Orphan of deleted section', projectId: projId, sectionId: 'ffffffff-0000-4000-8000-00000000beef', links: [] })
+      localStorage.setItem(k, JSON.stringify(d))
+    }, { projId: proj.id })
+    await p.goto(URL + '/notes'); await p.click('text=Hostile note'); await p.waitForTimeout(400)
+    await p.locator('a:has-text("bad link")').first().click({ modifiers: ['Alt'] }).catch(() => {})
+    ok(await p.evaluate(() => !window.__xss), 'note HTML with script handlers is neutralised')
+    ok(await p.locator('[contenteditable] img, [contenteditable] svg').count() === 0, 'no <img>/<svg> from the hostile note reaches the page')
+    await p.goto(URL + '/inbox'); ok(await p.locator('text=Orphan of deleted project').isVisible(), 'a task whose project was deleted elsewhere is shown in the Inbox')
+    await p.click('button[aria-label="Open Hostile link task"]'); await p.waitForTimeout(200)
+    ok(await p.evaluate(() => [...document.querySelectorAll('a')].every(a => !/^javascript:/i.test(a.getAttribute('href') || ''))), 'javascript: task links are never rendered as links')
+    await p.keyboard.press('Escape')
+    await p.goto(URL + '/project/' + proj.id); ok(await p.locator('text=Orphan of deleted section').isVisible(), 'a task whose section was deleted elsewhere is shown in its project')
   })
   await step('export + delete account', async () => {
     await p.goto(URL + '/settings'); const [dl] = await Promise.all([p.waitForEvent('download'), p.click('[data-testid=export-json]')]); ok(dl.suggestedFilename().endsWith('.json'), 'export downloads')

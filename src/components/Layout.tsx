@@ -1,17 +1,18 @@
 import { useState, useEffect, ReactNode, Suspense } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
+import { History, LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
 import { useData, useStore, storageError } from '../lib/store'
 import { useToday, projectProgress } from '../lib/selectors'
 import { openQuickAdd, setPalette } from '../lib/ui'
 import { useSyncStatus, syncNow } from '../lib/sync'
-import { signOut } from '../lib/auth'
+import { signOutFlow } from './SignOut'
 import { renameFolder, deleteFolder, createFolder, markAllRead, clearNotifications } from '../lib/actions'
 import { cx } from '../lib/util'
 import { ProjectEditor } from './ProjectEditor'
 import { ProjectIcon } from './icons'
 import { Menu, MenuItem, MenuSep, confirmDialog, toast, Spinner, promptDialog } from './ui'
 import { Logo } from './Logo'
+import { kv } from '../lib/kv'
 
 function Item({ to, icon, label, count, end, onNav, danger }: { to: string; icon: ReactNode; label: string; count?: number; end?: boolean; onNav?: () => void; danger?: boolean }) {
   return <NavLink to={to} end={end} onClick={onNav} className={({ isActive }) => cx('flex items-center gap-3 rounded-lg px-2.5 h-8 text-[13.5px] transition-colors', isActive ? 'bg-ink-800 text-ink-50' : 'text-ink-400 hover:text-ink-100 hover:bg-ink-900')}>
@@ -19,11 +20,11 @@ function Item({ to, icon, label, count, end, onNav, danger }: { to: string; icon
   </NavLink>
 }
 function Group({ title, children, action, defaultOpen = true }: { title: string; children: ReactNode; action?: ReactNode; defaultOpen?: boolean }) {
-  const [open, setOpen] = useState(() => localStorage.getItem('dayflow:nav:' + title) !== '0')
+  const [open, setOpen] = useState(() => kv.get('dayflow:nav:' + title) !== '0')
   void defaultOpen
   return <div className="mt-5">
     <div className="flex items-center justify-between px-2.5 mb-1 group">
-      <button className="flex items-center gap-1 text-[10.5px] uppercase tracking-[0.16em] text-ink-500 hover:text-ink-300" onClick={() => { setOpen(!open); localStorage.setItem('dayflow:nav:' + title, open ? '0' : '1') }} aria-expanded={open}>{title}{open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}</button>
+      <button className="flex items-center gap-1 text-[10.5px] uppercase tracking-[0.16em] text-ink-500 hover:text-ink-300" onClick={() => { setOpen(!open); kv.set('dayflow:nav:' + title, open ? '0' : '1') }} aria-expanded={open}>{title}{open ? <ChevronDown size={11} /> : <ChevronRight size={11} />}</button>
       {action}
     </div>
     {open && <div className="space-y-0.5">{children}</div>}
@@ -65,6 +66,7 @@ function Sidebar({ onNav }: { onNav?: () => void }) {
         <Item to="/all" icon={<ListTodo size={15} />} label="All tasks" onNav={onNav} />
         <Item to="/priorities" icon={<Flag size={15} />} label="Priorities" onNav={onNav} />
         <Item to="/completed" icon={<CheckCircle2 size={15} />} label="Completed" onNav={onNav} />
+        <Item to="/activity" icon={<History size={15} />} label="Activity" onNav={onNav} />
       </Group>
       <Group title="Life">
         <Item to="/habits" icon={<Repeat2 size={15} />} label="Habits" onNav={onNav} />
@@ -88,7 +90,7 @@ function Sidebar({ onNav }: { onNav?: () => void }) {
         <span className="h-7 w-7 shrink-0 rounded-full bg-ink-700 flex items-center justify-center text-xs font-semibold text-ink-100">{(profile?.name || profile?.email || '?').slice(0, 1).toUpperCase()}</span>
         <span className="min-w-0"><span className="block text-[13px] text-ink-100 truncate">{profile?.name || 'Your profile'}</span><span className="block text-[11px] text-ink-500 truncate">Settings</span></span>
       </NavLink>
-      <button className="btn-icon" onClick={async () => { if (await confirmDialog({ title: 'Sign out?', confirm: 'Sign out' })) { await signOut(); nav('/login') } }} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>
+      <button className="btn-icon" onClick={async () => { if (await signOutFlow()) nav('/login') }} aria-label="Sign out" title="Sign out"><LogOut size={15} /></button>
     </div>
     {editor && <ProjectEditor onClose={() => setEditor(false)} onCreated={p => { nav(`/project/${p.id}`); onNav?.() }} />}
   </nav>
@@ -146,7 +148,7 @@ export function Layout() {
           <button className="hidden md:flex items-center gap-2 h-8 px-3 rounded-lg border border-ink-800 text-ink-500 text-sm hover:border-ink-600 w-72" onClick={() => setPalette(true)}><Search size={14} />Search or run a command…<span className="ml-auto kbd">⌘K</span></button></div>
         <div className="flex items-center gap-1"><button className="btn-icon md:hidden" onClick={() => setPalette(true)} aria-label="Search"><Search size={16} /></button><SyncBadge /><NotificationsBell /><button className="btn-icon" onClick={() => nav('/settings')} aria-label="Settings"><Settings size={15} /></button></div>
       </header>
-      <main className="flex-1 overflow-y-auto" id="main"><div className="max-w-[1100px] mx-auto px-4 md:px-8 py-6 md:py-8 pb-28 md:pb-12"><Suspense fallback={<div className="py-24 flex justify-center"><Spinner size={20} /></div>}><Outlet /></Suspense></div></main>
+      <main className="flex-1 overflow-y-auto outline-none" id="main" tabIndex={-1}><div className="max-w-[1100px] mx-auto px-4 md:px-8 py-6 md:py-8 pb-28 md:pb-12"><Suspense fallback={<div className="py-24 flex justify-center"><Spinner size={20} /></div>}><Outlet /></Suspense></div></main>
       <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 border-t border-ink-800 bg-ink-950/95 backdrop-blur safe-b" aria-label="Mobile">
         <div className="grid grid-cols-5 h-16">
           {tabs.map(t => t.to ? <NavLink key={t.l} to={t.to} className={({ isActive }) => cx('flex flex-col items-center justify-center gap-0.5 text-[10px]', isActive ? 'text-ink-50' : 'text-ink-500')}>{t.i}{t.l}</NavLink>

@@ -8,11 +8,11 @@ import { describeRecurrence } from '../lib/recur'
 import { parseQuickAdd } from '../lib/nlp'
 import { formatDate, formatTime, relativeDay, nowTimeIn } from '../lib/dates'
 import { openTask, useUI } from '../lib/ui'
-import { uid, nowISO, cx } from '../lib/util'
+import { uid, nowISO, cx, safeHref } from '../lib/util'
 import { Modal, Check3, toast, PRIORITY_COLOR, PRIORITY_LABEL } from './ui'
 import { completeWithToast, confirmDeleteTask } from './TaskItem'
 import { RecurrenceEditor } from './RecurrenceEditor'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 
 const REL_OPTIONS = [{ m: 0, l: 'At due time' }, { m: 5, l: '5 minutes before' }, { m: 15, l: '15 minutes before' }, { m: 30, l: '30 minutes before' }, { m: 60, l: '1 hour before' }, { m: 120, l: '2 hours before' }, { m: 1440, l: '1 day before' }, { m: 2880, l: '2 days before' }]
 export const reminderText = (r: Reminder) => r.at ? `On ${new Date(r.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : REL_OPTIONS.find(o => o.m === r.minutesBefore)?.l ?? `${r.minutesBefore} min before`
@@ -99,15 +99,15 @@ function TaskDetail({ t }: { t: Task }) {
       {/* Links (attachments) */}
       <section className="mt-6">
         <h3 className="label flex items-center gap-1.5"><Link2 size={12} />Links</h3>
-        <div className="space-y-1">{t.links.map(l => <div key={l.id} className="flex items-center gap-2 text-sm group"><a className="text-ink-200 underline underline-offset-2 truncate" href={l.url} target="_blank" rel="noopener noreferrer">{l.name}</a><button className="opacity-0 group-hover:opacity-100 text-ink-500 hover:text-red-400" onClick={() => up({ links: t.links.filter(x => x.id !== l.id) })} aria-label="Remove link"><X size={12} /></button></div>)}</div>
+        <div className="space-y-1">{t.links.map(l => <div key={l.id} className="flex items-center gap-2 text-sm group"><a className="text-ink-200 underline underline-offset-2 truncate" href={safeHref(l.url)} target="_blank" rel="noopener noreferrer">{l.name}</a><button className="opacity-0 group-hover:opacity-100 text-ink-500 hover:text-red-400" onClick={() => up({ links: t.links.filter(x => x.id !== l.id) })} aria-label="Remove link"><X size={12} /></button></div>)}</div>
         <form className="flex gap-2 mt-2" onSubmit={e => { e.preventDefault(); try { const u = new URL(link.trim()); if (!/^https?:$/.test(u.protocol)) throw 0; up({ links: [...t.links, { id: uid(), url: u.href, name: u.hostname + (u.pathname.length > 1 ? u.pathname : '') }] }, 'Link added'); setLink('') } catch { toast('Enter a full web address starting with https://', { kind: 'err' }) } }}>
           <input className="input" placeholder="https://… (documents, files in your own cloud drive)" value={link} onChange={e => setLink(e.target.value)} /><button className="btn-outline" disabled={!link.trim()}>Attach</button></form>
-        <p className="text-[11px] text-ink-600 mt-1">File uploads aren’t stored by DAYFLOW (to stay within free storage). Attach a link to a file in your own drive instead.</p>
+        <p className="text-[11px] text-ink-500 mt-1">File uploads aren’t stored by DAYFLOW (to stay within free storage). Attach a link to a file in your own drive instead.</p>
       </section>
 
       {history.length > 0 && <section className="mt-6"><h3 className="label flex items-center gap-1.5"><History size={12} />Completion history ({history.length})</h3>
         <div className="flex flex-wrap gap-1.5">{history.slice(0, 30).map(h => <span key={h.id} className="chip">{formatDate(h.date, prefs.dateFormat)}</span>)}</div></section>}
-      <div className="text-[11px] text-ink-600 mt-6">Created {new Date(t.createdAt).toLocaleString()} · Updated {new Date(t.updatedAt).toLocaleString()}</div>
+      <div className="text-[11px] text-ink-500 mt-6">Created {new Date(t.createdAt).toLocaleString()} · Updated {new Date(t.updatedAt).toLocaleString()}</div>
     </div>
 
     {/* Side panel */}
@@ -152,9 +152,22 @@ function TaskDetail({ t }: { t: Task }) {
         <button className="btn-ghost !px-2 text-xs flex-col !h-auto py-2 hover:!text-red-400" onClick={() => confirmDeleteTask(t)}><Trash2 size={15} />Delete</button>
       </div>
       {t.dueDate && <div className="text-xs text-ink-500">Due {formatDate(t.dueDate, prefs.dateFormat)}{t.dueTime && ' at ' + formatTime(t.dueTime)}</div>}
+      <TaskHistory id={t.id} />
     </aside>
   </div>
 }
 function SideField({ icon, label, children }: { icon: React.ReactNode; label: string; children: React.ReactNode }) {
   return <div><div className="label flex items-center gap-1.5">{icon}{label}</div>{children}</div>
+}
+
+/** The last few changes to this task, from the account's activity history. */
+function TaskHistory({ id }: { id: string }) {
+  const activity = useData('activity')
+  const mine = activity.filter(a => a.items.some(i => i.id === id)).sort((x, y) => y.at.localeCompare(x.at)).slice(0, 5)
+  if (!mine.length) return null
+  return <div className="pt-3 border-t border-ink-800" data-testid="task-history"><div className="label">History</div>
+    <ul className="space-y-1.5">{mine.map(a => { const f = a.items.find(i => i.id === id)?.fields
+      return <li key={a.id} className="text-xs text-ink-400"><span className="text-ink-200">{a.action}</span>{f?.length ? ` — ${f.join(', ')}` : ''}<div className="text-[11px] text-ink-500">{new Date(a.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · {a.device}</div></li> })}</ul>
+    <Link to="/activity" className="text-[11px] text-ink-500 hover:text-ink-200 mt-1.5 inline-block" onClick={() => openTask(null)}>All activity →</Link>
+  </div>
 }

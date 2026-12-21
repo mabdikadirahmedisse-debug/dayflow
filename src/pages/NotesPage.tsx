@@ -32,7 +32,7 @@ export function NotesPage() {
         <div className="space-y-1.5">{!list.length ? <div className="text-sm text-ink-500 py-8 text-center">{q ? 'No notes match.' : 'No notes here yet.'}</div> : list.map(n => <button key={n.id} onClick={() => open(n.id)} className={cx('w-full text-left rounded-xl border px-3.5 py-3 transition-colors', n.id === openId ? 'border-ink-500 bg-ink-800/60' : 'border-ink-800 hover:border-ink-700 bg-ink-900/40')} data-testid="note-item">
           <div className="flex items-center gap-1.5 text-sm font-medium text-ink-100">{n.pinned && <Pin size={11} className="text-accent" />}<span className="truncate">{n.title || 'Untitled'}</span></div>
           <div className="text-xs text-ink-500 line-clamp-2 mt-0.5">{htmlToText(n.html).slice(0, 140) || 'Empty note'}</div>
-          <div className="text-[10px] text-ink-600 mt-1.5">{new Date(n.updatedAt).toLocaleDateString()}{n.tags.length > 0 && ' · ' + n.tags.map(t => '#' + t).join(' ')}</div>
+          <div className="text-[10px] text-ink-500 mt-1.5">{new Date(n.updatedAt).toLocaleDateString()}{n.tags.length > 0 && ' · ' + n.tags.map(t => '#' + t).join(' ')}</div>
         </button>)}</div>
       </div>
       <div className={cx(!current && 'hidden md:block')}>{current ? <NoteEditor key={current.id} n={current} onBack={() => open(null)} /> : <div className="card"><Empty icon={<NotebookPen size={20} />} title="Select or create a note" body="Rich text, checklists, tags, folders — and turn any line into a task." action={<button className="btn-outline" onClick={create}>New note</button>} /></div>}</div>

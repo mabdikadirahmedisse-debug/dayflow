@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react'
+import { ReactNode, Suspense, lazy, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertCircle, CalendarCheck2, CalendarRange, CalendarDays, Hash, Repeat2, Wallet, Target, Sparkles, Settings2, ArrowRight, Check, ChevronUp, ChevronDown, Eye, EyeOff } from 'lucide-react'
 import { useData, usePrefs, useStore, setPrefs } from '../lib/store'
@@ -13,6 +13,8 @@ import { TaskItem } from '../components/TaskItem'
 import { QuickAddForm } from '../components/QuickAdd'
 import { Progress, Modal } from '../components/ui'
 import { ProjectIcon } from '../components/icons'
+// Preview builds only; the public build leaves this out entirely.
+const PreviewCard = import.meta.env.VITE_PREVIEW === 'true' ? lazy(() => import('../preview/PreviewCard')) : null
 
 const NAMES: Record<WidgetId, string> = { quickadd: 'Quick add', today: 'Today’s tasks', overdue: 'Overdue', upcoming: 'Upcoming deadlines', calendar: 'Calendar preview', projects: 'Project progress', habits: 'Habits today', goals: 'Active goals', finance: 'Finance overview', summary: 'Productivity summary' }
 function W({ title, icon, to, children, span }: { title: string; icon: ReactNode; to?: string; children: ReactNode; span?: boolean }) {
@@ -50,7 +52,7 @@ export function Dashboard() {
     finance: <W key="fn" title={`Finance · ${prefs.baseCurrency}`} icon={<Wallet size={14} className="text-ink-500" />} to="/finance">{txs.length ? <div className="grid grid-cols-2 gap-3 text-sm">
       <div><div className="label !mb-0.5">Income (month)</div><div className="text-lg text-ink-50 tabular-nums">{fm(sum(mtx.filter(t => t.type === 'income').map(t => t.amount)))}</div></div>
       <div><div className="label !mb-0.5">Expenses (month)</div><div className="text-lg text-ink-50 tabular-nums">{fm(sum(mtx.filter(t => t.type === 'expense').map(t => t.amount)))}</div></div>
-      <div className="col-span-2"><div className="label !mb-0.5">Recorded balance</div><div className="text-lg text-ink-50 tabular-nums">{fm(sum(txs.filter(t => t.currency === prefs.baseCurrency).map(t => t.type === 'income' ? t.amount : -t.amount)))}</div><div className="text-[10px] text-ink-600">From your entries — not a bank balance</div></div>
+      <div className="col-span-2"><div className="label !mb-0.5">Recorded balance</div><div className="text-lg text-ink-50 tabular-nums">{fm(sum(txs.filter(t => t.currency === prefs.baseCurrency).map(t => t.type === 'income' ? t.amount : -t.amount)))}</div><div className="text-[10px] text-ink-500">From your entries — not a bank balance</div></div>
     </div> : <Muted>No transactions recorded.</Muted>}</W>,
     summary: <W key="sm" title="Productivity summary" icon={<Sparkles size={14} className="text-ink-500" />} to="/analytics"><div className="grid grid-cols-3 gap-3 text-center">
       <div><div className="text-2xl font-semibold text-ink-50 tabular-nums">{doneToday}</div><div className="text-[11px] text-ink-500">done today</div></div>
@@ -59,6 +61,7 @@ export function Dashboard() {
     </div>{(week || prevWeek) ? <div className="text-xs text-ink-500 text-center mt-4">{week >= prevWeek ? `${week - prevWeek} more` : `${prevWeek - week} fewer`} completions than the previous 7 days ({prevWeek}).</div> : null}</W>,
   }
   return <>
+    {PreviewCard && <Suspense fallback={null}><PreviewCard /></Suspense>}
     <div className="flex flex-wrap items-end justify-between gap-3 mb-8">
       <div><div className="text-xs uppercase tracking-[0.2em] text-ink-500">{WD_LONG[weekday(today)]} · {formatDate(today, prefs.dateFormat)}</div><h1 className="h-display text-3xl md:text-4xl mt-2">{greet}{profile?.name ? `, ${profile.name.split(' ')[0]}` : ''}.</h1>
         <p className="text-sm text-ink-400 mt-2">{todayT.length + overdue.length === 0 ? 'Your day is clear.' : `${todayT.length} task${todayT.length === 1 ? '' : 's'} today${overdue.length ? ` · ${overdue.length} overdue` : ''}.`}</p></div>
@@ -67,7 +70,7 @@ export function Dashboard() {
     <div className="grid lg:grid-cols-2 gap-4">{prefs.widgets.filter(w => w.visible).map(w => widgets[w.id])}</div>
     <Modal open={customize} onClose={() => setCustomize(false)} title="Customize dashboard">
       <div className="space-y-1">{prefs.widgets.map((w, i) => <div key={w.id} className="flex items-center gap-2 py-1.5">
-        <button className="btn-icon" onClick={() => setPrefs({ widgets: prefs.widgets.map(x => x.id === w.id ? { ...x, visible: !x.visible } : x) })} aria-label={w.visible ? `Hide ${NAMES[w.id]}` : `Show ${NAMES[w.id]}`}>{w.visible ? <Eye size={15} /> : <EyeOff size={15} className="text-ink-600" />}</button>
+        <button className="btn-icon" onClick={() => setPrefs({ widgets: prefs.widgets.map(x => x.id === w.id ? { ...x, visible: !x.visible } : x) })} aria-label={w.visible ? `Hide ${NAMES[w.id]}` : `Show ${NAMES[w.id]}`}>{w.visible ? <Eye size={15} /> : <EyeOff size={15} className="text-ink-500" />}</button>
         <span className={cx('flex-1 text-sm', w.visible ? 'text-ink-100' : 'text-ink-500')}>{NAMES[w.id]}</span>
         <button className="btn-icon" disabled={i === 0} onClick={() => { const a = [...prefs.widgets]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; setPrefs({ widgets: a }) }} aria-label="Move up"><ChevronUp size={15} /></button>
         <button className="btn-icon" disabled={i === prefs.widgets.length - 1} onClick={() => { const a = [...prefs.widgets]; [a[i + 1], a[i]] = [a[i], a[i + 1]]; setPrefs({ widgets: a }) }} aria-label="Move down"><ChevronDown size={15} /></button>

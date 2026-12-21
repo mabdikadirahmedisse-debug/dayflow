@@ -9,16 +9,17 @@ import { openEvent, openTask, openQuickAdd } from '../lib/ui'
 import { cx } from '../lib/util'
 import { completeWithToast } from '../components/TaskItem'
 import { PageHeader, Segmented, Check3, PRIORITY_COLOR, toast, Empty } from '../components/ui'
+import { kv } from '../lib/kv'
 
 type V = 'day' | 'week' | 'month' | 'year' | 'agenda'
 const HOUR = 48
 
 export function CalendarPage() {
   const events = useData('events'), tasks = useData('tasks'); const prefs = usePrefs(); const today = useToday()
-  const [view, setView] = useState<V>(() => (localStorage.getItem('dayflow:calview') as V) || (window.innerWidth < 768 ? 'agenda' : 'week'))
+  const [view, setView] = useState<V>(() => (kv.get('dayflow:calview') as V) || (window.innerWidth < 768 ? 'agenda' : 'week'))
   const [cursor, setCursor] = useState(today)
   const [q, setQ] = useState('')
-  useEffect(() => localStorage.setItem('dayflow:calview', view), [view])
+  useEffect(() => kv.set('dayflow:calview', view), [view])
   const range = useMemo((): [string, string] => {
     if (view === 'day') return [cursor, cursor]
     if (view === 'week') { const s = startOfWeek(cursor, prefs.weekStart); return [s, addDays(s, 6)] }
@@ -65,11 +66,11 @@ function MonthGrid({ cursor, start, items, today, onOpen, onDay }: { cursor: str
         onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); const id = e.dataTransfer.getData('text/plain'); if (id) { updateTask(id, { dueDate: d }, 'Task rescheduled'); toast(`Moved to ${relativeDay(d, today, prefs.dateFormat)}`, { undo: true }) } }}
         onDoubleClick={() => openEvent({ date: d })}>
         <div className="flex justify-between items-center mb-1"><button className={cx('text-xs h-6 w-6 rounded-full', d === today ? 'bg-ink-50 text-ink-950 font-semibold' : 'text-ink-400 hover:bg-ink-800')} onClick={() => onDay(d)} aria-label={`Open ${d}`}>{Number(d.slice(8))}</button>
-          <button className="text-ink-600 hover:text-ink-200 opacity-0 hover:opacity-100 focus:opacity-100" onClick={() => openEvent({ date: d })} aria-label={`New event on ${d}`}><Plus size={12} /></button></div>
+          <button className="text-ink-500 hover:text-ink-200 opacity-0 hover:opacity-100 focus:opacity-100" onClick={() => openEvent({ date: d })} aria-label={`New event on ${d}`}><Plus size={12} /></button></div>
         <div className="space-y-0.5">{its.slice(0, 4).map(i => <ItemChip key={i.key} i={i} onOpen={onOpen} />)}{its.length > 4 && <button className="text-[10px] text-ink-500 px-1 hover:text-ink-200" onClick={() => onDay(d)}>+{its.length - 4} more</button>}</div>
       </div> })}
     </div>
-    <p className="text-[11px] text-ink-600 mt-2">Double-click a day to add an event · drag tasks between days to reschedule.</p>
+    <p className="text-[11px] text-ink-500 mt-2">Double-click a day to add an event · drag tasks between days to reschedule.</p>
   </div>
 }
 
@@ -112,7 +113,7 @@ function TimeGrid({ days, items, today, onOpen, nowTime }: { days: string[]; ite
         </div>)}
       </div>
     </div>
-    <p className="text-[11px] text-ink-600 px-3 py-2 border-t border-ink-800">Click an empty slot to add an event · drag tasks to a time to schedule them · times shown in {prefs.timezone}</p>
+    <p className="text-[11px] text-ink-500 px-3 py-2 border-t border-ink-800">Click an empty slot to add an event · drag tasks to a time to schedule them · times shown in {prefs.timezone}</p>
   </div>
 }
 
@@ -122,7 +123,7 @@ function YearView({ year, items, today, onDay }: { year: number; items: CalItem[
   return <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">{MONTHS.map((mn, mi) => {
     const first = fmtYMD(year, mi + 1, 1); const pad = (weekday(first) - prefs.weekStart + 7) % 7; const n = daysInMonth(year, mi + 1)
     return <div key={mn} className="card !rounded-xl p-3"><div className="text-sm font-semibold text-ink-100 mb-2">{mn}</div>
-      <div className="grid grid-cols-7 gap-0.5 text-center">{Array.from({ length: 7 }, (_, i) => <div key={'h' + i} className="text-[9px] text-ink-600">{WD_SHORT[(prefs.weekStart + i) % 7][0]}</div>)}
+      <div className="grid grid-cols-7 gap-0.5 text-center">{Array.from({ length: 7 }, (_, i) => <div key={'h' + i} className="text-[9px] text-ink-500">{WD_SHORT[(prefs.weekStart + i) % 7][0]}</div>)}
         {Array.from({ length: pad }, (_, i) => <div key={'p' + i} />)}
         {Array.from({ length: n }, (_, i) => { const d = fmtYMD(year, mi + 1, i + 1); const c = count[d] ?? 0
           return <button key={d} onClick={() => onDay(d)} className={cx('text-[11px] h-6 rounded', d === today ? 'bg-ink-50 text-ink-950 font-semibold' : c ? 'text-ink-50' : 'text-ink-500 hover:bg-ink-800')} style={d !== today && c ? { background: `rgb(var(--accent) / ${Math.min(0.5, 0.12 + c * 0.08)})` } : undefined} aria-label={`${d}: ${c} items`}>{i + 1}</button> })}
@@ -141,7 +142,7 @@ function Agenda({ items, today, onOpen, q }: { items: CalItem[]; today: string; 
       <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ background: i.kind === 'event' ? i.color : PRIORITY_COLOR[(i.priority ?? 4) as 1] }} />
       <span className="flex-1 text-sm text-ink-100 truncate">{i.title}</span>
       {i.location && <span className="text-xs text-ink-500 hidden sm:flex items-center gap-1"><MapPin size={11} />{i.location}</span>}
-      <span className="text-[10px] uppercase tracking-wider text-ink-600">{i.kind}</span>
+      <span className="text-[10px] uppercase tracking-wider text-ink-500">{i.kind}</span>
     </button>)}
   </section>)}</div>
 }

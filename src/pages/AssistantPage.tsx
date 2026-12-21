@@ -71,7 +71,7 @@ function Priorities() {
   return <div className="space-y-3"><div className="font-medium text-ink-50">Suggested focus order</div>
     <ol className="space-y-1.5">{list.map((x, i) => <li key={x.task.id} className="flex items-start gap-2"><span className="text-ink-500 w-4 tabular-nums">{i + 1}.</span><button className="flex-1 text-left" onClick={() => openTask(x.task.id)}><span className="text-ink-100">{x.task.title}</span><span className="block text-[11px] text-ink-500">{x.reasons.join(' · ') || 'no deadline or priority'}</span></button>{x.suggested < x.task.priority && <span className="chip" style={{ color: PRIORITY_COLOR[x.suggested] }}>P{x.task.priority} → P{x.suggested}</span>}</li>)}</ol>
     {changes.length > 0 && <button className="btn-primary !h-8" disabled={applied} onClick={() => { tx('Applied suggested priorities', t => changes.forEach(c => t.update('tasks', c.task.id, { priority: c.suggested }))); setApplied(true); toast(`Raised priority on ${changes.length} task${changes.length > 1 ? 's' : ''}`, { undo: true }) }}>{applied ? <><Check size={14} />Applied</> : <><Flag size={14} />Apply {changes.length} priority change{changes.length > 1 ? 's' : ''}</>}</button>}
-    <p className="text-[11px] text-ink-600">Scoring: overdue days, closeness of deadline, current priority and age. Priorities are only ever raised, never lowered.</p>
+    <p className="text-[11px] text-ink-500">Scoring: overdue days, closeness of deadline, current priority and age. Priorities are only ever raised, never lowered.</p>
   </div>
 }
 function Deadlines() {
@@ -114,7 +114,7 @@ function Breakdown({ goal }: { goal: string }) {
   const projects = useData('projects'); const [target, setTarget] = useState('__new')
   return <div className="space-y-3"><div className="font-medium text-ink-50 flex items-center gap-2"><ListTree size={15} />Steps for “{goal}”</div>
     <p className="text-[11px] text-ink-500">From the “{r.template}” template — edit, remove or reorder before applying.</p>
-    <div className="space-y-1">{steps.map((s, i) => <div key={i} className="flex items-center gap-2"><span className="text-ink-500 text-xs w-4">{i + 1}.</span><input className="flex-1 bg-transparent outline-none border-b border-transparent focus:border-ink-700 text-ink-200" value={s} onChange={e => setSteps(steps.map((x, j) => j === i ? e.target.value : x))} /><button className="text-ink-600 hover:text-red-400 text-xs" onClick={() => setSteps(steps.filter((_, j) => j !== i))} aria-label="Remove step">✕</button></div>)}</div>
+    <div className="space-y-1">{steps.map((s, i) => <div key={i} className="flex items-center gap-2"><span className="text-ink-500 text-xs w-4">{i + 1}.</span><input className="flex-1 bg-transparent outline-none border-b border-transparent focus:border-ink-700 text-ink-200" value={s} onChange={e => setSteps(steps.map((x, j) => j === i ? e.target.value : x))} /><button className="text-ink-500 hover:text-red-400 text-xs" onClick={() => setSteps(steps.filter((_, j) => j !== i))} aria-label="Remove step">✕</button></div>)}</div>
     <div className="flex flex-wrap gap-2 items-center"><select className="input !h-8 !w-auto text-xs" value={target} onChange={e => setTarget(e.target.value)}><option value="__new">New project “{goal.slice(0, 40)}”</option><option value="">Inbox (as subtasks of one task)</option>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
       <button className="btn-primary !h-8" disabled={done || !steps.filter(Boolean).length} onClick={() => {
         tx('Created steps', t => {

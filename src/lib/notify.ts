@@ -71,6 +71,6 @@ export function tick(now = Date.now()) {
     if (!missed) systemNotify(d.title, d.body, d.key)
   }
   for (const k of Object.keys(fired)) if (fired[k] < now - 3 * 86400e3) delete fired[k]
-  localStorage.setItem(firedKey(), JSON.stringify(fired))
+  try { localStorage.setItem(firedKey(), JSON.stringify(fired)) } catch { /* storage unavailable: reminders may repeat this visit */ }
 }
 export function startReminders() { tick(); const iv = setInterval(() => tick(), 20000); const vis = () => tick(); document.addEventListener('visibilitychange', vis); return () => { clearInterval(iv); document.removeEventListener('visibilitychange', vis) } }

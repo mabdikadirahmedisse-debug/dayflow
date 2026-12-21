@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
-import { Inbox, CalendarCheck2, CalendarRange, AlertCircle, ListTodo, CheckCircle2, Flag, Hash, MoreHorizontal, Pencil, Archive, Trash2, Star, Plus, Tag, SlidersHorizontal, ChevronLeft, ChevronRight, RotateCcw, CalendarClock, ArchiveRestore } from 'lucide-react'
+import { Inbox, CalendarCheck2, CalendarRange, AlertCircle, ListTodo, CheckCircle2, Flag, Hash, MoreHorizontal, Pencil, Archive, Trash2, Star, Plus, Tag, SlidersHorizontal, ChevronLeft, ChevronRight, RotateCcw, CalendarClock, ArchiveRestore, Copy, History } from 'lucide-react'
 import { useData, usePrefs } from '../lib/store'
 import { activeTasks, useToday, projectProgress, useLookups } from '../lib/selectors'
 import { updateTask, updateProject, deleteProject, deleteLabel, updateLabel, createLabel, saveFilter, deleteFilter, toggleComplete, LABEL_COLORS } from '../lib/actions'
@@ -11,13 +11,16 @@ import { cx } from '../lib/util'
 import { TaskViews, TaskTree, MonthTasks } from '../components/TaskViews'
 import { QuickAddForm } from '../components/QuickAdd'
 import { ProjectEditor } from '../components/ProjectEditor'
+import { DuplicateProjectDialog } from '../components/DuplicateProjectDialog'
 import { ProjectIcon } from '../components/icons'
 import { PageHeader, Empty, Menu, MenuItem, MenuSep, confirmDialog, toast, Progress, Modal, Field, ColorDots, Segmented } from '../components/ui'
 
 export function InboxPage() {
-  const tasks = useData('tasks')
+  const tasks = useData('tasks'), projects = useData('projects')
+  // Tasks whose project was deleted on another device (while this one was offline) land here, not out of sight.
+  const ids = useMemo(() => new Set(projects.map(p => p.id)), [projects])
   return <><PageHeader icon={<Inbox size={24} className="text-ink-400" />} title="Inbox" subtitle="Everything without a project. Capture now, organize later." />
-    <TaskViews viewKey="inbox" tasks={tasks.filter(t => !t.projectId)} addDefaults={{ projectId: null }} showProject={false} emptyTitle="Inbox zero" emptyBody="Nothing waiting to be organized. Press Q anywhere to capture a task." /></>
+    <TaskViews viewKey="inbox" tasks={tasks.filter(t => !t.projectId || !ids.has(t.projectId))} addDefaults={{ projectId: null }} showProject={false} emptyTitle="Inbox zero" emptyBody="Nothing waiting to be organized. Press Q anywhere to capture a task." /></>
 }
 
 export function TodayPage() {
@@ -94,8 +97,8 @@ export function CompletedPage() {
       Object.entries(byDay).map(([d, cs]) => <section key={d} className="mb-6"><h2 className="text-sm font-semibold text-ink-100 pb-1.5 border-b border-ink-800 mb-1">{relativeDay(d, today, prefs.dateFormat)} <span className="text-ink-500 font-normal">· {cs.length}</span></h2>
         {cs.map(c => { const t = tasks.find(x => x.id === c.taskId); return <div key={c.id} className="flex items-center gap-3 py-2 border-b border-ink-800/60 text-sm">
           <CheckCircle2 size={16} className="text-ink-500 shrink-0" /><span className="flex-1 text-ink-300 line-through decoration-ink-600">{c.title}</span>
-          <span className="text-xs text-ink-500 hidden sm:inline">{lk.projectName(c.projectId)}</span><span className="text-xs text-ink-600">{new Date(c.at).toLocaleTimeString([], { timeStyle: 'short' })}</span>
-          {t?.completed ? <button className="btn-ghost !h-7 text-xs" onClick={() => { toggleComplete(t.id); toast('Task reopened', { undo: true }) }}><RotateCcw size={12} />Reopen</button> : t?.recurrence ? <span className="text-[11px] text-ink-600">recurring</span> : !t ? <span className="text-[11px] text-ink-600">deleted</span> : null}
+          <span className="text-xs text-ink-500 hidden sm:inline">{lk.projectName(c.projectId)}</span><span className="text-xs text-ink-500">{new Date(c.at).toLocaleTimeString([], { timeStyle: 'short' })}</span>
+          {t?.completed ? <button className="btn-ghost !h-7 text-xs" onClick={() => { toggleComplete(t.id); toast('Task reopened', { undo: true }) }}><RotateCcw size={12} />Reopen</button> : t?.recurrence ? <span className="text-[11px] text-ink-500">recurring</span> : !t ? <span className="text-[11px] text-ink-500">deleted</span> : null}
         </div> })}
       </section>)}
     {sorted.length > limit && <button className="btn-outline w-full" onClick={() => setLimit(l => l + 200)}>Load more</button>}
@@ -107,6 +110,7 @@ export function ProjectPage() {
   const projects = useData('projects'), tasks = useData('tasks'), sections = useData('sections')
   const p = projects.find(x => x.id === id)
   const [edit, setEdit] = useState(false)
+  const [dup, setDup] = useState(false)
   const prefs = usePrefs()
   if (!p) return <Empty title="Project not found" body="It may have been deleted." action={<Link to="/" className="btn-outline">Go to dashboard</Link>} />
   const prog = projectProgress(p, tasks)
@@ -132,6 +136,8 @@ export function ProjectPage() {
         <button className="btn-icon" onClick={() => updateProject(p.id, { favorite: !p.favorite })} aria-label={p.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={p.favorite}><Star size={16} fill={p.favorite ? 'currentColor' : 'none'} /></button>
         <Menu label="Project actions" trigger={o => <button className="btn-icon" onClick={o} aria-label="Project actions"><MoreHorizontal size={16} /></button>}>
           {c => <><MenuItem icon={<Pencil size={14} />} onClick={() => { c(); setEdit(true) }}>Edit project</MenuItem>
+            <MenuItem icon={<Copy size={14} />} onClick={() => { c(); setDup(true) }}>Duplicate…</MenuItem>
+            <MenuItem icon={<History size={14} />} onClick={() => { c(); nav('/activity?project=' + p.id) }}>Activity</MenuItem>
             <MenuItem icon={p.status === 'archived' ? <ArchiveRestore size={14} /> : <Archive size={14} />} onClick={() => { c(); updateProject(p.id, { status: p.status === 'archived' ? 'active' : 'archived' }); toast(p.status === 'archived' ? 'Project restored' : 'Project archived', { undo: true }) }}>{p.status === 'archived' ? 'Unarchive' : 'Archive'}</MenuItem>
             <MenuSep /><MenuItem danger icon={<Trash2 size={14} />} onClick={() => { c(); del() }}>Delete project…</MenuItem></>}
         </Menu>
@@ -139,12 +145,14 @@ export function ProjectPage() {
     </div>
     <TaskViews viewKey={'project:' + p.id} tasks={tasks.filter(t => t.projectId === p.id)} project={p} addDefaults={{ projectId: p.id }} showProject={false} emptyTitle="No tasks in this project yet" emptyBody="Add a task below, or create sections to organize the work." />
     {edit && <ProjectEditor project={p} onClose={() => setEdit(false)} />}
+    {dup && <DuplicateProjectDialog project={p} onClose={() => setDup(false)} />}
   </>
 }
 
 export function ProjectsManagePage() {
   const projects = useData('projects'), tasks = useData('tasks'), folders = useData('folders'); const prefs = usePrefs()
   const [editor, setEditor] = useState<string | 'new' | null>(null)
+  const [dup, setDup] = useState<string | null>(null)
   const [show, setShow] = useState<'active' | 'archived' | 'all'>('active')
   const list = projects.filter(p => show === 'all' || (show === 'archived' ? p.status === 'archived' : p.status !== 'archived')).sort((a, b) => a.order - b.order)
   return <><PageHeader icon={<Hash size={24} className="text-ink-400" />} title="Projects" subtitle={`${projects.length} project${projects.length === 1 ? '' : 's'} · unlimited`} actions={<><Segmented label="Show" value={show} onChange={setShow} options={[{ value: 'active', label: 'Active' }, { value: 'archived', label: 'Archived' }, { value: 'all', label: 'All' }]} /><button className="btn-primary" onClick={() => setEditor('new')}><Plus size={15} />New project</button></>} />
@@ -153,9 +161,10 @@ export function ProjectsManagePage() {
         <div className="flex items-start justify-between gap-2"><Link to={'/project/' + p.id} className="flex items-center gap-2.5 font-medium text-ink-50 hover:underline min-w-0"><ProjectIcon name={p.icon} size={p.icon === 'circle' ? 9 : 16} color={p.color} /><span className="truncate">{p.name}</span></Link><span className="chip capitalize">{p.status.replace('_', ' ')}</span></div>
         <div className="flex items-center gap-2"><Progress pct={pr.pct} className="flex-1" /><span className="text-xs text-ink-500 tabular-nums">{pr.done}/{pr.total}</span></div>
         <div className="flex items-center justify-between text-xs text-ink-500"><span>{folders.find(f => f.id === p.folderId)?.name ?? 'No folder'}{p.targetDate && ` · due ${formatDate(p.targetDate, prefs.dateFormat)}`}</span>
-          <div className="flex gap-1"><button className="btn-ghost !h-7 text-xs" onClick={() => setEditor(p.id)}>Edit</button>{p.status === 'archived' && <button className="btn-ghost !h-7 text-xs" onClick={() => { updateProject(p.id, { status: 'active' }); toast('Project restored') }}>Unarchive</button>}</div></div>
+          <div className="flex gap-1"><button className="btn-ghost !h-7 text-xs" onClick={() => setEditor(p.id)}>Edit</button><button className="btn-ghost !h-7 text-xs" onClick={() => setDup(p.id)}>Duplicate</button>{p.status === 'archived' && <button className="btn-ghost !h-7 text-xs" onClick={() => { updateProject(p.id, { status: 'active' }); toast('Project restored') }}>Unarchive</button>}</div></div>
       </div> })}</div>}
     {editor && <ProjectEditor project={editor === 'new' ? undefined : projects.find(p => p.id === editor)} onClose={() => setEditor(null)} />}
+    {dup && projects.find(p => p.id === dup) && <DuplicateProjectDialog project={projects.find(p => p.id === dup)!} onClose={() => setDup(null)} />}
   </>
 }
 
@@ -189,7 +198,7 @@ export function FiltersPage() {
         <Field label="Name"><input className="input" value={editing.name} onChange={e => setEditing({ ...editing, name: e.target.value })} placeholder="e.g. Urgent work" data-testid="filter-name" /></Field>
         <Field label="Query" error={preview?.error} hint={preview && !preview.error ? `${preview.tasks.length} matching task${preview.tasks.length === 1 ? '' : 's'}` : undefined}><input className="input font-mono" value={editing.query} onChange={e => setEditing({ ...editing, query: e.target.value })} placeholder="(today | overdue) & p1" data-testid="filter-query" /></Field>
         <Field label="Color"><ColorDots colors={LABEL_COLORS} value={editing.color} onChange={color => setEditing({ ...editing, color })} /></Field>
-        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">{FILTER_HELP.map(([k, v]) => <button type="button" key={k} className="text-left hover:text-ink-100 text-ink-400" onClick={() => setEditing({ ...editing, query: (editing.query ? editing.query + ' & ' : '') + (k.includes('…') ? 'p1' : k.includes('|') ? '' : k) })}><code className="text-ink-200">{k}</code> {v && <span className="text-ink-600">— {v}</span>}</button>)}</div>
+        <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">{FILTER_HELP.map(([k, v]) => <button type="button" key={k} className="text-left hover:text-ink-100 text-ink-400" onClick={() => setEditing({ ...editing, query: (editing.query ? editing.query + ' & ' : '') + (k.includes('…') ? 'p1' : k.includes('|') ? '' : k) })}><code className="text-ink-200">{k}</code> {v && <span className="text-ink-500">— {v}</span>}</button>)}</div>
         {preview && !preview.error && preview.tasks.length > 0 && <div className="border-t border-ink-800 pt-3"><div className="label">Preview</div>{preview.tasks.slice(0, 6).map(t => <div key={t.id} className="text-sm text-ink-300 truncate py-0.5">• {t.title}</div>)}</div>}
       </div>}
     </Modal>

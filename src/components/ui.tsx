@@ -2,7 +2,8 @@ import { ReactNode, useEffect, useRef, useState, createContext, useContext, useC
 import { createPortal } from 'react-dom'
 import { X, Loader2, Check, AlertTriangle, Undo2 } from 'lucide-react'
 import { cx } from '../lib/util'
-import { undo } from '../lib/store'
+import { undoAction, lastUndoId } from '../lib/store'
+import { useSelection } from '../lib/selection'
 import { Priority } from '../lib/types'
 
 export const PRIORITY_COLOR: Record<Priority, string> = { 1: '#f0726b', 2: '#f2b25c', 3: '#7fa8ec', 4: 'rgb(var(--c-500))' }
@@ -10,14 +11,18 @@ export const PRIORITY_LABEL: Record<Priority, string> = { 1: 'Priority 1 — Urg
 
 export function Modal({ open, onClose, title, children, wide, footer, label }: { open: boolean; onClose: () => void; title?: ReactNode; children: ReactNode; wide?: boolean | 'xl'; footer?: ReactNode; label?: string }) {
   const ref = useRef<HTMLDivElement>(null)
+  // Callers usually pass an inline onClose, which is a new function on every render. Reading it through
+  // a ref keeps the effect below from re-running on each keystroke, which used to move the focus back
+  // to the first field (typing in a dialog's second field jumped into the first one).
+  const closeRef = useRef(onClose); closeRef.current = onClose
   useEffect(() => {
     if (!open) return
     const prev = document.activeElement as HTMLElement | null
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose() } }
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeRef.current() } }
     window.addEventListener('keydown', k)
-    setTimeout(() => { const el = ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,select,button:not([data-close])'); el?.focus() }, 20)
-    return () => { window.removeEventListener('keydown', k); prev?.focus?.() }
-  }, [open, onClose])
+    const t = setTimeout(() => { if (ref.current?.contains(document.activeElement)) return; const el = ref.current?.querySelector<HTMLElement>('[autofocus],input,textarea,select,button:not([data-close])'); el?.focus() }, 20)
+    return () => { clearTimeout(t); window.removeEventListener('keydown', k); prev?.focus?.() }
+  }, [open])
   if (!open) return null
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center sm:p-6 anim-fade" role="dialog" aria-modal="true" aria-label={label ?? (typeof title === 'string' ? title : undefined)}>
@@ -61,7 +66,7 @@ export function Progress({ pct, className }: { pct: number; className?: string }
 }
 
 /** Lightweight popover menu (click outside / Escape closes). */
-export function Menu({ trigger, children, align = 'right', label }: { trigger: (open: () => void) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; label: string }) {
+export function Menu({ trigger, children, align = 'right', label, up }: { trigger: (open: () => void) => ReactNode; children: (close: () => void) => ReactNode; align?: 'left' | 'right'; label: string; up?: boolean }) {
   const [open, setOpen] = useState(false); const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
@@ -72,7 +77,7 @@ export function Menu({ trigger, children, align = 'right', label }: { trigger: (
   }, [open])
   return <div ref={ref} className="relative inline-block">
     {trigger(() => setOpen(o => !o))}
-    {open && <div role="menu" aria-label={label} className={cx('absolute z-40 mt-1 min-w-[200px] rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-2xl anim-rise', align === 'right' ? 'right-0' : 'left-0')}>{children(() => setOpen(false))}</div>}
+    {open && <div role="menu" aria-label={label} className={cx('absolute z-40 min-w-[200px] rounded-xl border border-ink-700 bg-ink-900 p-1 shadow-2xl anim-rise', up ? 'bottom-full mb-2 max-h-[60vh] overflow-y-auto' : 'mt-1', align === 'right' ? 'right-0' : 'left-0')}>{children(() => setOpen(false))}</div>}
   </div>
 }
 export function MenuItem({ onClick, children, danger, icon }: { onClick: () => void; children: ReactNode; danger?: boolean; icon?: ReactNode }) {
@@ -81,24 +86,25 @@ export function MenuItem({ onClick, children, danger, icon }: { onClick: () => v
 export const MenuSep = () => <div className="my-1 h-px bg-ink-800" />
 
 // ---------- Toasts ----------
-type Toast = { id: number; text: string; kind: 'ok' | 'err' | 'info'; undoable?: boolean }
+type Toast = { id: number; text: string; kind: 'ok' | 'err' | 'info'; undoable?: boolean; undoId?: number | null }
 const ToastCtx = createContext<(text: string, opts?: { kind?: Toast['kind']; undo?: boolean }) => void>(() => {})
 export const useToast = () => useContext(ToastCtx)
 let toastFn: (text: string, opts?: { kind?: Toast['kind']; undo?: boolean }) => void = () => {}
 export const toast = (text: string, opts?: { kind?: Toast['kind']; undo?: boolean }) => toastFn(text, opts)
 export function ToastHost({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<Toast[]>([])
+  const selecting = useSelection().active
   const push = useCallback((text: string, opts?: { kind?: Toast['kind']; undo?: boolean }) => {
-    const id = Date.now() + Math.random(); setItems(x => [...x.slice(-2), { id, text, kind: opts?.kind ?? 'ok', undoable: opts?.undo }])
+    const id = Date.now() + Math.random(); setItems(x => [...x.slice(-2), { id, text, kind: opts?.kind ?? 'ok', undoable: opts?.undo, undoId: opts?.undo ? lastUndoId() : null }])
     setTimeout(() => setItems(x => x.filter(t => t.id !== id)), opts?.undo ? 6000 : 3500)
   }, [])
   toastFn = push
   return <ToastCtx.Provider value={push}>{children}
-    <div className="fixed z-[60] bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 flex flex-col gap-2 items-center w-[min(92vw,420px)] pointer-events-none" aria-live="polite">
+    <div className={cx('fixed z-[60] left-1/2 -translate-x-1/2 flex flex-col gap-2 items-center w-[min(92vw,420px)] pointer-events-none', selecting ? 'bottom-40 md:bottom-24' : 'bottom-20 md:bottom-6')} aria-live="polite">
       {items.map(t => <div key={t.id} className="pointer-events-auto w-full flex items-center gap-3 rounded-xl border border-ink-700 bg-ink-800/95 backdrop-blur px-4 py-2.5 shadow-2xl anim-rise text-sm">
         {t.kind === 'err' ? <AlertTriangle size={16} className="text-red-400 shrink-0" /> : <Check size={16} className="text-accent shrink-0" />}
         <span className="flex-1 text-ink-100">{t.text}</span>
-        {t.undoable && <button className="flex items-center gap-1 text-ink-50 font-medium hover:underline" onClick={() => { const l = undo(); setItems(x => x.filter(y => y.id !== t.id)); if (l) push(`Undone: ${l}`, { kind: 'info' }) }}><Undo2 size={14} />Undo</button>}
+        {t.undoable && <button className="flex items-center gap-1 text-ink-50 font-medium hover:underline" onClick={() => { const r = undoAction(t.undoId); setItems(x => x.filter(y => y.id !== t.id)); push(r.ok ? `Undone: ${r.label}` : r.reason, { kind: r.ok ? 'info' : 'err' }) }}><Undo2 size={14} />Undo</button>}
       </div>)}
     </div>
   </ToastCtx.Provider>

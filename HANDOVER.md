@@ -12,6 +12,93 @@ _This file contains no passwords, keys or tokens. Never add any._
 
 ---
 
+## Update 2026-12-20: cloud accounts and sync hardening (branch `claude/cloud-auth-sync`, not merged)
+
+This update overrides anything below that disagrees with it.
+
+- **Accounts:** cloud accounts are now mandatory. Device-only accounts exist only in development and tests
+  (`npm run dev` or `VITE_ALLOW_LOCAL_MODE=true`). A build without valid Supabase settings shows a
+  "temporarily unavailable" screen and never falls back to device-only accounts. The deploy workflow refuses
+  to build without the variables, and every build refuses secret keys.
+- **Database:** `supabase/migrations/20261220000000_cloud_hardening.sql` replaces `supabase/schema.sql`. The old
+  v1 file is kept only as a test fixture. Status in the real Supabase project: **unknown, and nothing has been
+  run**. `supabase/checks/verify.sql` is a read-only status check.
+- **Sync fixes:**
+  - newest edit wins, enforced by the database
+  - future timestamps clamped
+  - a 2-minute pull overlap
+  - timestamps compared as instants
+  - no resurrection of pending deletes
+  - the first sign-in on a device downloads the account before onboarding
+  - the settings and profile name share one timestamp
+  - oversized records are held on the device
+  - realtime is filtered by user
+  - sign-out affects this device only, with an optional "remove data from this device"
+- **Tests:**
+  - `npm test`: unit tests, including multi-device simulations
+  - `npm run test:db`: the migration in a throwaway local PostgreSQL with a Supabase stand-in
+  - `tests/e2e.cjs`: the browser clock is now pinned to 2026-12-19, so the suite no longer depends on the date
+  - `tests/e2e-config.cjs`: checks the unconfigured and cloud builds
+- **Launch-readiness work:**
+  - **Multiple tabs:** two open tabs now merge each other's changes and upload queues. A fresh edit is no
+    longer lost or turned into a delete when the other tab saves.
+  - **Queued edits:** an edit whose record no longer exists is dropped. It is no longer uploaded as a delete.
+  - **Large backlogs:** big upload queues are sent in chunks of at most 200 rows and about 900 KB, until the
+    queue is empty.
+  - **Refused changes:** a change the server permanently refuses is set aside on the device instead of
+    blocking everything else. Settings → Install & sync lists it with a Retry button. Network errors keep
+    changes queued.
+  - **Import:** importing a backup into another account creates new ids and updates the references.
+    Importing the same file again adds nothing.
+  - **Auth messages:** clear wording for
+    - wrong password
+    - unconfirmed email, with a "resend confirmation" option
+    - an already registered email
+    - rate limits
+    - weak or reused passwords
+    - network problems
+  - **Expired links:** expired or used email links say so and offer a new link. `/reset` without a valid
+    link never shows a password form.
+  - **Spam protection:** a 60-second wait applies between resend and reset emails.
+  - **Session ended:** an unexpected sign-out shows a notice.
+  - **Password change:** changing a password requires the current one.
+  - **Migration preflight:** the migration first checks that the existing tables are compatible. If they
+    aren't, it stops with a clear message and changes nothing. Tables that are only missing columns get them
+    added, and their rows are kept. Both cases are tested in `npm run test:db`.
+- **Productivity features (later the same day):**
+  - Multi-select with bulk complete, reschedule, priority, labels, move and delete. Each bulk action is one undo
+    step.
+  - A private activity history: a new `activity` collection, synced to the new `activity_log` table. If the
+    migration was already run before this change, run it again to create that table (it is idempotent).
+  - Restore deleted items from Activity for 30 days.
+  - Project duplication with options.
+  - Undo is now targeted and refuses to overwrite newer changes.
+  - Tests: `tests/features.test.ts`, the new steps in `tests/e2e.cjs`, and `activity_log` checks in
+    `tests/db/assertions.sql`.
+- **Readiness review (same day):**
+  - **Migration security:** it now replaces every existing policy, whatever its name. Before, a leftover
+    permissive policy, such as a dashboard "read access for all users" template, would have exposed everyone's
+    rows on an existing project. It also revokes PUBLIC grants and handles a FOR ALL TABLES realtime publication.
+  - **Migration preflight:** it stops cleanly if a DAYFLOW table name is used by a view.
+  - **Account deletion:** `dayflow_delete_account` deletes rows explicitly, so it works even without
+    ON DELETE CASCADE.
+  - **Database tests:** scenarios 5–7 in `tests/db/run.sh`.
+  - **XSS fix:** the note HTML sanitizer let nested `<img onerror>` through, for example via a malicious
+    import. It now rebuilds clean HTML, and `javascript:` task links are never rendered.
+  - **Restore:** restoring now puts back the links a deletion removed, such as tasks moved to the Inbox with a
+    deleted project, or a deleted label.
+  - **Dangling references:** tasks whose project or section was deleted on another device are shown, not
+    hidden. Moving into a deleted project is refused.
+  - **Accessibility and performance:**
+    - contrast: secondary text now meets WCAG AA
+    - bulk bar buttons have labels
+    - focus is kept when the bulk bar closes
+    - each row only re-renders when its own selection changes
+- **Still unverified:** everything that needs the real Supabase project (sign-up emails, password reset links,
+  Google, realtime, `dayflow_delete_account` permissions on Supabase, real network sync).
+
+---
+
 ## 1. What DAYFLOW is
 
 DAYFLOW is a **free, all-in-one personal productivity web app**. Its tagline is *"Your entire life, organized in one place."*
@@ -323,7 +410,7 @@ Repository: **https://github.com/mabdikadirahmedisse-debug/dayflow** — public,
 .github/workflows/deploy.yml   CI: npm ci → npm test → build (BASE_PATH=/<repo>/) → 404.html → deploy to Pages
 public/                        icon.svg, icon-192.png, icon-512.png, icon-maskable-512.png,
                                apple-touch-icon.png, manifest.webmanifest, sw.js (service worker)
-supabase/schema.sql            Full database schema with RLS (run once in the Supabase SQL editor)
+supabase/migrations/           Database setup (run 20261220000000_cloud_hardening.sql); supabase/checks/verify.sql is read-only
 src/main.tsx                   Entry; registers the service worker in production builds
 src/App.tsx                    Routes (lazy-loaded pages), theme, background engines (sync, reminders)
 src/index.css                  Tailwind layers + design tokens (CSS variables)
@@ -399,20 +486,21 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
 
 **Done in code:**
 
-- `supabase/schema.sql`:
-  - A `preferences` table and a `profiles` view.
-  - One table per collection: `tasks, projects, project_folders, project_sections, labels, saved_filters, task_completions, events, habits, habit_completions, note_folders, notes, budget_categories, finance_transactions, budgets, savings_goals, goals, notifications`.
-  - Each table has `id uuid` primary key, `user_id` (default `auth.uid()`), `data jsonb`, `deleted`, `updated_at`, and `synced_at` (set by a trigger).
-  - **RLS** is enabled on every table with an "own rows" policy (`user_id = auth.uid()`).
+- `supabase/migrations/20261220000000_cloud_hardening.sql` (`supabase/schema.sql` only points to it):
+  - A `preferences` table (one row per user).
+  - One table per collection: `tasks, projects, project_folders, project_sections, labels, saved_filters, task_completions, events, habits, habit_completions, note_folders, notes, budget_categories, finance_transactions, budgets, savings_goals, goals, notifications, activity_log`.
+  - Each table has `id uuid` primary key, `user_id` (default `auth.uid()`), `data jsonb`, `deleted`, `updated_at`, and `synced_at` (set by the guard trigger).
+  - **RLS** is enabled on every table, with "own rows" select/insert/update policies (`auth.uid() = user_id`).
   - The tables are added to the `supabase_realtime` publication.
-  - `delete_my_account()` is a `SECURITY DEFINER` function, so users can delete their own account.
+  - `dayflow_delete_account()` is a `SECURITY DEFINER` function, so users can delete their own account.
+  - v1's broken `profiles` view is removed only if it exactly matches v1's.
   - Design note: subtasks and task–label links are stored inside the task JSON (`parentId`, `labelIds`) rather than in separate relationship tables.
 - Client and sync code: `src/lib/supabase.ts`, `src/lib/auth.ts`, `src/lib/sync.ts`.
 
 **Remaining, in order:**
 
 1. The owner creates a free Supabase project at https://supabase.com: Free plan, no card. **The database password stays with the owner. Never paste it into chat or code.**
-2. Run `supabase/schema.sql` in the Supabase **SQL Editor**.
+2. Apply `supabase/migrations/20261220000000_cloud_hardening.sql`: preferably with the approval-gated workflow `.github/workflows/supabase-migrate.yml` (settings in "Database migration workflow" below), or in the Supabase **SQL Editor**.
 3. Get the **Project URL** and the **anon public key** from Project Settings → API. Never use the **service_role** key anywhere in this project.
 4. In GitHub, open Settings → Secrets and variables → Actions → **Variables** tab, and add `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Re-run the deploy workflow.
 5. In Supabase, open Authentication → URL Configuration:
@@ -496,3 +584,55 @@ BASE_PATH=/dayflow/ npm run build   # build for the GitHub Pages sub-path
     - translations
     - an Android APK (TWA)
     - bumping the GitHub Actions versions
+
+## Database migration workflow (approval-gated; off until the owner turns it on)
+
+Step-by-step, beginner-friendly instructions: **`docs/connect-supabase.md`**.
+
+`.github/workflows/supabase-migrate.yml` applies the migration without pasting SQL. Nothing in it runs until
+the owner makes these settings. Claude never sees or handles the password.
+
+**Jobs.** Every job checks out the run's exact commit.
+1. **plan:** no secret, no approval, no database access.
+   - Refuses commits that are not on `claude/cloud-auth-sync` or `main`.
+   - Refuses SQL files whose SHA-256 differs from the fingerprints pinned in the workflow.
+   - Rehearses the migration on a throwaway local PostgreSQL.
+   - Writes the commit, the fingerprints and the full migration to the run summary.
+2. **check (approval 1):** the secret is released only after approval.
+   - `.github/scripts/db-guard.sh` re-checks the commit and fingerprints, and refuses connection strings with options, more than one host, or a non-Supabase host.
+   - The connection uses `sslmode=verify-full`.
+   - Runs `verify.sql`, which refuses to run outside a read-only transaction.
+3. **apply (approval 2):** the same re-checks, then the migration as one transaction, then `verify.sql` again.
+   - The migration sets a 10 s lock limit and a 5 min statement limit itself.
+   - Any error or timeout rolls everything back.
+
+**Settings (owner only).**
+- **Environments → New environment `supabase-production`:**
+  - Required reviewers: the owner.
+  - Prevent self-review: off (otherwise a sole owner can't approve).
+  - Allow administrators to bypass: off.
+  - Deployment branches and tags: Selected → tag rule `db-migrate-*` only.
+  - Environment secret `SUPABASE_DB_URL`: the Session pooler string from Supabase → Connect, without any `?options`. Never a repository secret.
+  - Optional environment variable `SUPABASE_SSL_ROOT_CERT`: Supabase's public CA certificate (PEM) from Database settings → SSL. Without it, the runner's system CA list is used.
+- **Rules → Rulesets → New tag ruleset:**
+  - Target `db-migrate-*`.
+  - Restrict creations, updates and deletions.
+  - Bypass: Repository admin.
+- **Actions → General:**
+  - Workflow permissions: read repository contents.
+  - Do not let Actions create or approve pull requests.
+  - Require approval for outside contributors.
+- **Variables:** `DAYFLOW_DB_AUTOMATION=on`, only while a migration is planned.
+- **Before and after a run:** reset the database password in Supabase. Afterwards, delete the secret and set the variable to `off`.
+
+**Approving.**
+- Approve **check** only if the run summary's commit and fingerprints match the reviewed ones.
+- Approve **apply** only after reading the check output.
+
+**Function names.** The migration creates only `dayflow_guard_preferences()`, `dayflow_guard_row()` and
+`dayflow_delete_account()`.
+- Each is marked with a `DAYFLOW-managed` comment.
+- It stops if a function with one of those names exists that DAYFLOW did not create.
+- v1's `delete_my_account()` and `touch_synced_at()` are left untouched.
+- The app now calls `dayflow_delete_account`, so account deletion requires this migration.
+

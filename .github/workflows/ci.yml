@@ -1,0 +1,30 @@
+# Checks every branch and pull request (never deploys): unit tests, database migration tests
+# against a throwaway local PostgreSQL (no Supabase access), and a type-checked production build.
+name: CI
+
+on:
+  push:
+    branches-ignore: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+      - name: Database migration tests (local PostgreSQL)
+        run: npm run test:db
+      - name: Build (type-check + bundle, development accounts allowed)
+        run: npm run build
+        env:
+          VITE_ALLOW_LOCAL_MODE: 'true'

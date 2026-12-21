@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState, ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Search, Plus, CheckSquare, Hash, NotebookPen, Target, Repeat2, CalendarDays, ArrowRight, Moon, CornerDownLeft } from 'lucide-react'
 import { useUI, setPalette, openQuickAdd, openTask, openEvent } from '../lib/ui'
-import { useData, usePrefs, setPrefs } from '../lib/store'
+import { useData, usePrefs, setPrefs, undoAction } from '../lib/store'
 import { htmlToText, cx } from '../lib/util'
 import { saveNote } from '../lib/actions'
-import { Modal } from './ui'
+import { Modal, toast } from './ui'
 
 interface Row { id: string; group: string; icon: ReactNode; title: string; sub?: string; run: () => void }
-const PAGES: [string, string][] = [['Dashboard', '/'], ['Inbox', '/inbox'], ['Today', '/today'], ['Upcoming', '/upcoming'], ['Overdue', '/overdue'], ['All tasks', '/all'], ['Completed', '/completed'], ['Priorities', '/priorities'], ['Filters & Labels', '/filters'], ['Calendar', '/calendar'], ['Habits', '/habits'], ['Notes', '/notes'], ['Goals', '/goals'], ['Finance', '/finance'], ['Analytics', '/analytics'], ['Assistant', '/assistant'], ['Search', '/search'], ['Settings', '/settings'], ['Projects', '/projects']]
+const PAGES: [string, string][] = [['Dashboard', '/'], ['Inbox', '/inbox'], ['Today', '/today'], ['Upcoming', '/upcoming'], ['Overdue', '/overdue'], ['All tasks', '/all'], ['Completed', '/completed'], ['Activity', '/activity'], ['Priorities', '/priorities'], ['Filters & Labels', '/filters'], ['Calendar', '/calendar'], ['Habits', '/habits'], ['Notes', '/notes'], ['Goals', '/goals'], ['Finance', '/finance'], ['Analytics', '/analytics'], ['Assistant', '/assistant'], ['Search', '/search'], ['Settings', '/settings'], ['Projects', '/projects']]
 
 export function CommandPalette() {
   const { palette } = useUI(); const nav = useNavigate()
@@ -21,6 +21,9 @@ export function CommandPalette() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette(true) }
       else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 'q') { e.preventDefault(); openQuickAdd({}) }
       else if (!typing && e.key === '/') { e.preventDefault(); setPalette(true) }
+      else if (!typing && (e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z' && !document.querySelector('[role=dialog]')) {
+        e.preventDefault(); const r = undoAction(); toast(r.ok ? `Undone: ${r.label}` : r.reason, { kind: r.ok ? 'info' : 'err' })
+      }
     }
     window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k)
   }, [])

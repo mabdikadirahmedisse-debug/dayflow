@@ -1,0 +1,169 @@
+# Applies DAYFLOW's database migration to YOUR Supabase project, only after you approve it twice.
+# Nobody pastes SQL into the dashboard, and no one (including Claude) ever sees the password.
+#
+# It does nothing until you turn it on (all in GitHub → Settings; see HANDOVER.md for the full list):
+#   • Environments → "supabase-production": you as required reviewer, administrators may NOT bypass,
+#     deployment rule = tag  db-migrate-*  only, environment secret SUPABASE_DB_URL (the Session pooler
+#     connection string from Supabase → Connect). Never add it as a repository secret.
+#   • Optional environment variable SUPABASE_SSL_ROOT_CERT: Supabase's public CA certificate (PEM text,
+#     not a secret) from Supabase → Database settings → SSL. Without it the system CA list is used.
+#     Either way the server certificate and host name are verified (sslmode=verify-full).
+#   • Actions variable DAYFLOW_DB_AUTOMATION = on.
+#   Start: push a tag named db-migrate-<anything> on a commit of claude/cloud-auth-sync or main.
+#
+# Jobs (each job checks out the exact same commit, ${{ github.sha }}, and never anything else):
+#   plan   no secrets, no approval, no database. Checks the commit belongs to claude/cloud-auth-sync or
+#          main, checks the SQL files match the fingerprints pinned below, rehearses the migration on a
+#          throwaway local PostgreSQL, and prints commit, fingerprints and the full migration to the
+#          run summary. Read it before approving anything.
+#   check  APPROVAL 1. Only now is the secret released. Re-checks the fingerprints, then runs the
+#          read-only status check (verify.sql refuses to run unless the transaction is read-only).
+#   apply  APPROVAL 2. Re-checks commit and fingerprints, runs the migration (one transaction: all or
+#          nothing; 10 s lock limit, 5 min statement limit), then repeats the read-only check.
+# Rejecting either approval stops the run with nothing changed.
+name: Supabase migration
+
+on:
+  push:
+    tags: ['db-migrate-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: supabase-migration
+  cancel-in-progress: false
+
+env:
+  MIGRATION: supabase/migrations/20261220000000_cloud_hardening.sql
+  CHECK: supabase/checks/verify.sql
+  # The exact reviewed files. Changing either SQL file requires changing these lines, so the change
+  # is visible in the workflow diff, and a mismatch stops every job before the database is reached.
+  EXPECTED_MIGRATION_SHA256: eff82729f0a1b22e0825136474d08cf6a3f7a0408c15374c14dd193e918259a9
+  EXPECTED_CHECK_SHA256: e17a58079bdbe5d8733871153a42acdbe419e14ab1b4cc8f19878c1846bba034
+  ALLOWED_BRANCHES: claude/cloud-auth-sync main
+
+jobs:
+  plan:
+    name: Plan (no secrets, no database)
+    if: vars.DAYFLOW_DB_AUTOMATION == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      migration_sha256: ${{ steps.fp.outputs.migration_sha256 }}
+      check_sha256: ${{ steps.fp.outputs.check_sha256 }}
+      commit: ${{ steps.fp.outputs.commit }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The commit must belong to an allowed branch
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          ok=no
+          for b in $ALLOWED_BRANCHES; do
+            if git merge-base --is-ancestor "$SHA" "refs/remotes/origin/$b" 2>/dev/null; then ok=yes; echo "commit $SHA is on $b"; fi
+          done
+          [ "$ok" = yes ] || { echo "::error::Commit $SHA is not on any of: $ALLOWED_BRANCHES"; exit 1; }
+      - name: Fingerprints must match the reviewed files
+        id: fp
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          m=$(sha256sum "$MIGRATION" | cut -d' ' -f1); c=$(sha256sum "$CHECK" | cut -d' ' -f1)
+          [ "$m" = "$EXPECTED_MIGRATION_SHA256" ] || { echo "::error::Migration fingerprint $m does not match the pinned value"; exit 1; }
+          [ "$c" = "$EXPECTED_CHECK_SHA256" ] || { echo "::error::verify.sql fingerprint $c does not match the pinned value"; exit 1; }
+          { echo "migration_sha256=$m"; echo "check_sha256=$c"; echo "commit=$SHA"; } >> "$GITHUB_OUTPUT"
+      - name: Rehearse on a throwaway local PostgreSQL (never Supabase)
+        run: bash tests/db/run.sh
+      - name: Write the plan to the run summary
+        env:
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          MIG_SHA: ${{ steps.fp.outputs.migration_sha256 }}
+          CHECK_SHA: ${{ steps.fp.outputs.check_sha256 }}
+        run: |
+          {
+            echo "## Database migration plan"
+            echo "| | |"; echo "|---|---|"
+            echo "| Ref | \`$REF\` |"
+            echo "| Commit | \`$SHA\` |"
+            echo "| Migration SHA-256 | \`$MIG_SHA\` |"
+            echo "| verify.sql SHA-256 | \`$CHECK_SHA\` |"
+            echo "| Workflow SHA-256 | \`$(sha256sum .github/workflows/supabase-migrate.yml | cut -d' ' -f1)\` |"
+            echo "| Guard script SHA-256 | \`$(sha256sum .github/scripts/db-guard.sh | cut -d' ' -f1)\` |"
+            echo
+            echo "Approve **check** only if these values match the ones you reviewed. Rehearsal on a local test database: passed."
+            echo
+            echo "<details><summary>Full migration ($MIGRATION)</summary>"; echo; echo '```sql'; cat "$MIGRATION"; echo '```'; echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  check:
+    name: "Approval 1: read-only check (commit ${{ needs.plan.outputs.commit }})"
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: supabase-production
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Same commit and files as the plan
+        env:
+          SHA: ${{ github.sha }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_MIG: ${{ needs.plan.outputs.migration_sha256 }}
+          PLAN_CHECK: ${{ needs.plan.outputs.check_sha256 }}
+        run: bash .github/scripts/db-guard.sh files
+      - name: Connection settings (verify-full TLS, string checked without printing it)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_SSL_ROOT_CERT: ${{ vars.SUPABASE_SSL_ROOT_CERT }}
+        run: bash .github/scripts/db-guard.sh connection
+      - name: Read-only status check
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -a; . "$RUNNER_TEMP/pgenv"; set +a
+          psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -c 'set default_transaction_read_only = on' -f "$CHECK"
+
+  apply:
+    name: "Approval 2: apply migration ${{ needs.plan.outputs.migration_sha256 }}"
+    needs: [plan, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: supabase-production
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Same commit and files as the plan
+        env:
+          SHA: ${{ github.sha }}
+          PLAN_COMMIT: ${{ needs.plan.outputs.commit }}
+          PLAN_MIG: ${{ needs.plan.outputs.migration_sha256 }}
+          PLAN_CHECK: ${{ needs.plan.outputs.check_sha256 }}
+        run: bash .github/scripts/db-guard.sh files
+      - name: Connection settings (verify-full TLS, string checked without printing it)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          SUPABASE_SSL_ROOT_CERT: ${{ vars.SUPABASE_SSL_ROOT_CERT }}
+        run: bash .github/scripts/db-guard.sh connection
+      - name: Apply (one transaction; any error or timeout rolls everything back)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -a; . "$RUNNER_TEMP/pgenv"; set +a
+          psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -f "$MIGRATION"
+      - name: Status after the migration (read-only)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -a; . "$RUNNER_TEMP/pgenv"; set +a
+          psql "$SUPABASE_DB_URL" -X -v ON_ERROR_STOP=1 -c 'set default_transaction_read_only = on' -f "$CHECK"

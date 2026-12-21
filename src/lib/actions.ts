@@ -55,32 +55,100 @@ export const updateTask = (id: string, patch: Partial<Task>, label = 'Task updat
   t.update('tasks', id, patch)
 })
 
-/** Complete / reopen. Recurring tasks log the completion and roll forward to the next date (the schedule is never deleted). */
+/** Complete / reopen inside a change set. Recurring tasks log the completion and roll forward to the next date (the schedule is never deleted).
+ *  Reads through the change set, so completing a parent and its (also selected) subtask in one step works. */
+function setCompleteIn(t: Tx, id: string, done: boolean, td: string): 'completed' | 'reopened' | 'rescheduled' | null {
+  const task = t.get('tasks', id); if (!task || task.completed === done) return null
+  if (!done) {
+    t.update('tasks', id, { completed: false, completedAt: null })
+    const last = getState().data.completions.filter(c => c.taskId === id).sort((a, b) => b.at.localeCompare(a.at))[0]
+    if (last && t.get('completions', last.id)) t.remove('completions', last.id)
+    if (task.parentId) { const p = t.get('tasks', task.parentId); if (p?.completed) t.update('tasks', p.id, { completed: false, completedAt: null }) }
+    return 'reopened'
+  }
+  t.insert('completions', { taskId: id, title: task.title, projectId: task.projectId, priority: task.priority, at: nowISO(), date: td })
+  if (task.recurrence) {
+    const nd = nextDue(task.recurrence, task.dueDate, td)
+    if (nd) {
+      t.update('tasks', id, { dueDate: nd, completedCount: task.completedCount + 1 })
+      for (const d of descendants(id)) if (t.get('tasks', d.id)?.completed) t.update('tasks', d.id, { completed: false, completedAt: null })
+      return 'rescheduled'
+    }
+  }
+  t.update('tasks', id, { completed: true, completedAt: nowISO(), completedCount: task.completedCount + 1 })
+  for (const d of descendants(id)) { const cur = t.get('tasks', d.id); if (cur && !cur.completed) t.update('tasks', d.id, { completed: true, completedAt: nowISO() }) }
+  return 'completed'
+}
 export function toggleComplete(id: string): 'completed' | 'reopened' | 'rescheduled' | null {
   const task = tasks().find(t => t.id === id); if (!task) return null
-  const td = today()
-  return tx(task.completed ? 'Task reopened' : 'Task completed', t => {
-    if (task.completed) {
-      t.update('tasks', id, { completed: false, completedAt: null })
-      const last = getState().data.completions.filter(c => c.taskId === id).sort((a, b) => b.at.localeCompare(a.at))[0]
-      if (last) t.remove('completions', last.id)
-      if (task.parentId) { const p = t.get('tasks', task.parentId); if (p?.completed) t.update('tasks', p.id, { completed: false, completedAt: null }) }
-      return 'reopened'
-    }
-    t.insert('completions', { taskId: id, title: task.title, projectId: task.projectId, priority: task.priority, at: nowISO(), date: td })
-    if (task.recurrence) {
-      const nd = nextDue(task.recurrence, task.dueDate, td)
-      if (nd) {
-        t.update('tasks', id, { dueDate: nd, completedCount: task.completedCount + 1 })
-        for (const d of descendants(id)) if (d.completed) t.update('tasks', d.id, { completed: false, completedAt: null })
-        return 'rescheduled'
-      }
-    }
-    t.update('tasks', id, { completed: true, completedAt: nowISO(), completedCount: task.completedCount + 1 })
-    for (const d of descendants(id)) if (!d.completed) t.update('tasks', d.id, { completed: true, completedAt: nowISO() })
-    return 'completed'
+  return tx(task.completed ? 'Task reopened' : 'Task completed', t => setCompleteIn(t, id, !task.completed, today()))
+}
+
+// ---------- bulk actions (one undoable step each) ----------
+const plural = (n: number, w = 'task') => `${n} ${w}${n === 1 ? '' : 's'}`
+/** Selected ids that still exist, without those whose ancestor is also selected (they follow their parent). */
+export function topLevelOf(ids: Iterable<string>, all = tasks()): Task[] {
+  const set = new Set(ids), byId = new Map(all.map(t => [t.id, t]))
+  return [...set].map(id => byId.get(id)).filter((t): t is Task => {
+    if (!t) return false
+    for (let p = t.parentId ? byId.get(t.parentId) : undefined; p; p = p.parentId ? byId.get(p.parentId) : undefined) if (set.has(p.id)) return false
+    return true
   })
 }
+/** Completes the selection; if every selected task is already completed, reopens them instead. */
+export function bulkComplete(ids: string[]): { done: 'completed' | 'reopened'; count: number } {
+  const sel = ids.map(id => tasks().find(t => t.id === id)).filter((t): t is Task => !!t)
+  const reopen = sel.length > 0 && sel.every(t => t.completed)
+  const td = today(); let count = 0
+  tx(reopen ? `Reopened ${plural(sel.length)}` : `Completed ${plural(sel.filter(t => !t.completed).length)}`, t => {
+    for (const s of sel) if (setCompleteIn(t, s.id, !reopen, td)) count++
+  })
+  return { done: reopen ? 'reopened' : 'completed', count }
+}
+export function bulkDelete(ids: string[]): number {
+  const top = topLevelOf(ids); let n = 0
+  tx(`Deleted ${plural(top.length)}`, t => { for (const task of top) { for (const d of descendants(task.id)) if (t.get('tasks', d.id)) { t.remove('tasks', d.id); n++ } if (t.get('tasks', task.id)) { t.remove('tasks', task.id); n++ } } })
+  return n
+}
+export function bulkReschedule(ids: string[], date: string | null): number {
+  const sel = ids.filter(id => tasks().some(t => t.id === id))
+  tx(date ? `Rescheduled ${plural(sel.length)}` : `Removed the date from ${plural(sel.length)}`, t => { for (const id of sel) t.update('tasks', id, { dueDate: date, ...(date ? {} : { dueTime: null, recurrence: null }) }) })
+  return sel.length
+}
+export function bulkPriority(ids: string[], priority: Priority): number {
+  const sel = ids.filter(id => tasks().some(t => t.id === id && t.priority !== priority))
+  tx(`Set priority P${priority} on ${plural(sel.length)}`, t => { for (const id of sel) t.update('tasks', id, { priority }) })
+  return sel.length
+}
+export function bulkLabels(ids: string[], add: string[], remove: string[]): number {
+  let n = 0
+  tx(`Updated labels on ${plural(ids.length)}`, t => {
+    for (const id of ids) {
+      const cur = t.get('tasks', id); if (!cur) continue
+      const next = [...new Set([...cur.labelIds.filter(l => !remove.includes(l)), ...add])]
+      if (next.length !== cur.labelIds.length || next.some(l => !cur.labelIds.includes(l))) { t.update('tasks', id, { labelIds: next }); n++ }
+    }
+  })
+  return n
+}
+/** Moves the selection (subtasks follow their parent) to the end of a project/section, keeping their relative order. */
+export function bulkMove(ids: string[], projectId: string | null, sectionId: string | null): number {
+  const d = getState().data
+  if (projectId && !d.projects.some(p => p.id === projectId)) return 0 // deleted meanwhile (e.g. on another device)
+  if (sectionId && !d.sections.some(x => x.id === sectionId && x.projectId === projectId)) sectionId = null
+  const all = tasks(); const top = topLevelOf(ids, all).sort((a, b) => a.order - b.order)
+  const target = { projectId, sectionId, parentId: null }
+  let order = nextOrder(target, all)
+  tx(`Moved ${plural(top.length)}`, t => {
+    for (const task of top) {
+      if (task.projectId === projectId && task.sectionId === sectionId && !task.parentId) continue
+      t.update('tasks', task.id, { projectId, sectionId, parentId: null, order: order++ })
+      if (projectId !== task.projectId) for (const d of descendants(task.id, all)) t.update('tasks', d.id, { projectId, sectionId: null })
+    }
+  })
+  return top.length
+}
+
 export const deleteTask = (id: string) => tx('Task deleted', t => { for (const d of descendants(id)) t.remove('tasks', d.id); t.remove('tasks', id) })
 export const archiveTask = (id: string, archived = true) => tx(archived ? 'Task archived' : 'Task restored', t => { t.update('tasks', id, { archived }); for (const d of descendants(id)) t.update('tasks', d.id, { archived }) })
 export function duplicateTask(id: string) {
@@ -96,6 +164,7 @@ export function duplicateTask(id: string) {
 export function moveTask(id: string, to: { projectId: string | null; sectionId: string | null; parentId?: string | null; beforeId?: string | null }) {
   const task = tasks().find(t => t.id === id); if (!task) return
   if (to.beforeId === id) return
+  if (to.projectId && !getState().data.projects.some(p => p.id === to.projectId)) return // deleted meanwhile
   const parentId = to.parentId ?? null
   if (parentId && (parentId === id || descendants(id).some(d => d.id === parentId))) return // no cycles
   const target = { projectId: to.projectId, sectionId: parentId ? null : to.sectionId, parentId }
@@ -133,6 +202,42 @@ export function deleteProject(id: string, mode: 'inbox' | 'delete') {
     for (const g of getState().data.goals.filter(g => g.projectIds.includes(id))) t.update('goals', g.id, { projectIds: g.projectIds.filter(x => x !== id) })
     for (const n of getState().data.notes.filter(n => n.projectId === id)) t.update('notes', n.id, { projectId: null })
     t.remove('projects', id)
+  })
+}
+export interface DuplicateOptions { sections: boolean; tasks: boolean; subtasks: boolean; completed: boolean; labels: boolean; dates: boolean; comments: boolean }
+export const DEFAULT_DUPLICATE: DuplicateOptions = { sections: true, tasks: true, subtasks: true, completed: false, labels: true, dates: true, comments: true }
+/**
+ * Copies a project with fresh ids for every record, so the copy can never overwrite the original.
+ * Sections, tasks and subtasks keep their structure (parents, sections, order); labels are shared
+ * (they belong to the account). A subtask whose parent is left out is attached to its nearest
+ * copied ancestor, or becomes a top-level task. One undoable step. Returns the new project.
+ */
+export function duplicateProject(id: string, o: DuplicateOptions = DEFAULT_DUPLICATE, name?: string): Project | null {
+  const s = getState().data; const src = s.projects.find(p => p.id === id); if (!src) return null
+  return tx('Project duplicated', t => {
+    const { id: _i, createdAt: _c, updatedAt: _u, ...rest } = src
+    const proj = t.insert('projects', { ...rest, name: name?.trim() || `${src.name} (copy)`, favorite: false, status: src.status === 'archived' ? 'active' : src.status, order: Math.max(0, ...s.projects.map(p => p.order)) + 1 })
+    const secMap = new Map<string, string>()
+    if (o.sections) for (const sec of s.sections.filter(x => x.projectId === id).sort((a, b) => a.order - b.order)) secMap.set(sec.id, t.insert('sections', { projectId: proj.id, name: sec.name, order: sec.order }).id)
+    if (!o.tasks) return proj
+    const own = s.tasks.filter(x => x.projectId === id && !x.archived)
+    const byId = new Map(own.map(x => [x.id, x]))
+    const keep = (x: Task) => (o.completed || !x.completed) && (o.subtasks || !x.parentId)
+    const included = own.filter(keep); const taskMap = new Map(included.map(x => [x.id, uid()]))
+    const parentOf = (x: Task): string | null => { for (let p = x.parentId ? byId.get(x.parentId) : undefined; p; p = p.parentId ? byId.get(p.parentId) : undefined) if (taskMap.has(p.id)) return taskMap.get(p.id)!; return null }
+    for (const x of included) {
+      const parentId = parentOf(x)
+      t.insert('tasks', {
+        ...newTaskDefaults(x), id: taskMap.get(x.id)!, projectId: proj.id,
+        sectionId: parentId ? null : (x.sectionId && secMap.get(x.sectionId)) || null, parentId, order: x.order,
+        labelIds: o.labels ? [...x.labelIds] : [],
+        dueDate: o.dates ? x.dueDate : null, dueTime: o.dates ? x.dueTime : null, recurrence: o.dates ? x.recurrence : null,
+        reminders: o.dates ? x.reminders.map(r => ({ ...r, id: uid() })) : [],
+        comments: o.comments ? x.comments.map(c => ({ ...c, id: uid() })) : [], links: x.links.map(l => ({ ...l, id: uid() })),
+        completed: x.completed, completedAt: x.completed ? x.completedAt : null, completedCount: 0, noteId: null,
+      })
+    }
+    return proj
   })
 }
 export const createFolder = (name: string) => tx('Folder created', t => t.insert('folders', { name, order: getState().data.folders.length + 1 } as Omit<Folder, 'id' | 'createdAt' | 'updatedAt'>))
@@ -226,15 +331,41 @@ export function exportTasksCSV() {
   for (const t of s.data.tasks) rows.push([t.title, t.description, pn(t.projectId), t.dueDate ?? '', t.dueTime ?? '', 'P' + t.priority, t.labelIds.map(id => s.data.labels.find(l => l.id === id)?.name).join(' '), String(t.completed), t.recurrence ? 'yes' : '', t.createdAt, t.updatedAt])
   return rows.map(r => r.map(esc).join(',')).join('\n')
 }
+/**
+ * Imports a DAYFLOW export. Records this account already has are skipped, so importing the same file
+ * twice adds nothing. Every other record gets a NEW id (derived from this account + the original id), with all references between imported
+ * records (project, section, parent task, labels, habit…) rewritten to match. This matters for cloud
+ * accounts: an export from another account still carries that account's ids, which the server would
+ * refuse forever. Imported records are stamped as edited now so they count as the newest version.
+ */
 export function importAll(json: string): { added: number; error?: string } {
   let parsed: { app?: string; data?: Record<string, { id: string }[]> }
   try { parsed = JSON.parse(json) } catch { return { added: 0, error: 'That file is not valid JSON.' } }
   if (parsed.app !== 'DAYFLOW' || !parsed.data) return { added: 0, error: 'This is not a DAYFLOW export file.' }
+  const current = getState().data as unknown as Record<string, { id: string }[]>
+  const incoming: [string, Record<string, unknown>][] = []
+  const idMap = new Map<string, string>()
+  for (const [col, rows] of Object.entries(parsed.data)) {
+    if (!(col in current) || !Array.isArray(rows) || col === 'activity') continue // history describes the original account, not this one
+    const have = new Set(current[col].map(x => x.id))
+    for (const r of rows) {
+      if (!r || typeof r.id !== 'string' || have.has(r.id) || idMap.has(r.id)) continue
+      // New id derived from (this account, original id): importing the same file again maps to the
+      // same ids and is skipped, while another account always gets different ids.
+      const nid = stableId(`${getState().userId}:import:${r.id}`)
+      idMap.set(r.id, nid) // also when already imported, so references from other records still resolve
+      if (!have.has(nid)) incoming.push([col, r as unknown as Record<string, unknown>])
+    }
+  }
+  const remap = (v: unknown): unknown => typeof v === 'string' ? (idMap.get(v) ?? v) : Array.isArray(v) ? v.map(remap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, remap(x)])) : v
+  const stamp = nowISO()
   let added = 0
   tx('Data imported', t => {
-    for (const [col, rows] of Object.entries(parsed.data!)) {
-      if (!(col in getState().data) || !Array.isArray(rows)) continue
-      for (const r of rows) if (r?.id && !(getState().data as unknown as Record<string, { id: string }[]>)[col].some(x => x.id === r.id)) { (t.changes as unknown[]).push({ col, id: r.id, before: null, after: r }); added++ }
+    for (const [col, r] of incoming) {
+      const rec: Record<string, unknown> = { ...(remap(r) as Record<string, unknown>), updatedAt: stamp }
+      if (col === 'habitLogs') rec.id = stableId(String(rec.habitId) + ':' + String(rec.date)) // keep the one-log-per-day id scheme
+      if (current[col].some(x => x.id === rec.id) || (t.changes as { col: string; id: unknown }[]).some(c => c.col === col && c.id === rec.id)) continue
+      ;(t.changes as unknown[]).push({ col, id: rec.id, before: null, after: rec }); added++
     }
   })
   return { added }
