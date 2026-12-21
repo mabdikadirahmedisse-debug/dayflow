@@ -1,8 +1,8 @@
 import { useState, ReactNode } from 'react'
 import { Spinner } from '../components/ui'
 import { Link, useNavigate } from 'react-router-dom'
-import { Mail, Lock, User, Loader2, AlertCircle, CheckCircle2, HardDrive, CloudOff } from 'lucide-react'
-import { signIn, signUp, signInWithGoogle, requestPasswordReset, setNewPasswordFromLink, validatePassword, validEmail, resendVerification, useAuth, takeSessionEndedNotice } from '../lib/auth'
+import { Mail, Lock, User, Loader2, AlertCircle, CheckCircle2, HardDrive, CloudOff, KeyRound } from 'lucide-react'
+import { signIn, signUp, signInWithGoogle, requestPasswordReset, setNewPasswordFromLink, verifyRecoveryCode, keepCurrentPassword, validatePassword, validEmail, resendVerification, useAuth, takeSessionEndedNotice } from '../lib/auth'
 import { authRedirectError } from '../lib/authMessages'
 import { CLOUD, LOCAL_MODE, BACKEND } from '../lib/supabase'
 import { Logo } from '../components/Logo'
@@ -75,11 +75,19 @@ export function SignupPage() {
   </Shell>
 }
 export function ForgotPage() {
+  const nav = useNavigate()
   const [email, setEmail] = useState(''); const [state, setState] = useState<'idle' | 'sent' | 'local'>('idle'); const [err, setErr] = useState<string | null>(null)
-  if (state === 'sent') return <Shell title="Check your email" sub={`If an account exists for ${email}, a reset link is on its way.`} foot={<Link to="/login" className="underline">Back to sign in</Link>}><CheckCircle2 size={40} className="text-accent" /></Shell>
-  return <Shell title="Reset your password" sub={CLOUD ? 'We’ll email you a secure link.' : undefined} foot={<Link to="/login" className="underline">Back to sign in</Link>}>
-    {CLOUD ? <form className="space-y-3" onSubmit={async e => { e.preventDefault(); const r = await requestPasswordReset(email); if (r.error) setErr(r.error); else setState('sent') }}>
-      <In icon={<Mail size={16} />} type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} aria-label="Email" /><Err e={err} /><button className="btn-primary w-full !h-11" disabled={!validEmail(email)}>Send reset link</button></form>
+  const [code, setCode] = useState(''); const [busy, setBusy] = useState(false); const [resent, setResent] = useState<string | null>(null)
+  if (state === 'sent') return <Shell title="Check your email" sub={<>If an account exists for <b className="text-ink-200">{email}</b>, we sent it a code and a link. Enter the code here, or tap the link in the email. It can take a few minutes; check your spam folder too.</>} foot={<><button type="button" className="underline" onClick={async () => { const r = await requestPasswordReset(email); setResent(r.error ?? 'Sent again.') }}>Send a new code</button> · <Link to="/login" className="underline">Back to sign in</Link>{resent && <div className="mt-2 text-xs" role="status">{resent}</div>}</>}>
+    <form className="space-y-3" data-testid="reset-code-form" onSubmit={async e => { e.preventDefault(); setErr(null); setBusy(true); const r = await verifyRecoveryCode(email, code); setBusy(false); if (r.error) setErr(r.error); else nav('/reset') }}>
+      <In icon={<KeyRound size={16} />} inputMode="numeric" autoComplete="one-time-code" placeholder="Code from the email" value={code} onChange={e => setCode(e.target.value)} aria-label="Code from the email" data-testid="reset-code" />
+      <Err e={err} />
+      <button className="btn-primary w-full !h-11" disabled={busy || code.replace(/\s/g, '').length < 6}>{busy && <Loader2 size={15} className="animate-spin" />}Continue</button>
+    </form>
+  </Shell>
+  return <Shell title="Reset your password" sub={CLOUD ? 'We’ll email you a code and a secure link.' : undefined} foot={<Link to="/login" className="underline">Back to sign in</Link>}>
+    {CLOUD ? <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); const r = await requestPasswordReset(email); if (r.error) setErr(r.error); else setState('sent') }}>
+      <In icon={<Mail size={16} />} type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)} aria-label="Email" /><Err e={err} /><button className="btn-primary w-full !h-11" disabled={!validEmail(email)}>Send code</button></form>
       : <div className="text-sm text-ink-400 space-y-3 leading-relaxed"><p>This DAYFLOW installation runs in <b className="text-ink-200">local mode</b>, so there is no email service and no server that could verify your identity. That means a forgotten local password cannot be recovered by email.</p><p>If you’re still signed in on this device, change your password in <b className="text-ink-200">Settings → Privacy & security</b>. Connecting a free Supabase project enables email password resets.</p></div>}
   </Shell>
 }
@@ -91,11 +99,12 @@ export function ResetPage() {
     <Link to="/forgot" className="btn-primary w-full !h-11" data-testid="reset-request-new">Request a new link</Link>
   </Shell>
   const pwErr = pw ? validatePassword(pw) : null
-  return <Shell title="Choose a new password">
+  return <Shell title="Change your password?" sub="You’re signed in. Choose a new password, or keep your current one and continue.">
     <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); setBusy(true); const r = await setNewPasswordFromLink(pw); setBusy(false); if (r.error) setErr(r.error); else nav('/') }}>
       <In icon={<Lock size={16} />} type="password" autoComplete="new-password" placeholder="New password" value={pw} onChange={e => setPw(e.target.value)} aria-label="New password" />
       {pwErr && <div className="text-xs text-ink-500">{pwErr}</div>}
-      <Err e={err} /><button className="btn-primary w-full !h-11" disabled={busy || !pw || !!pwErr}>{busy && <Loader2 size={15} className="animate-spin" />}Save password</button></form>
+      <Err e={err} /><button className="btn-primary w-full !h-11" disabled={busy || !pw || !!pwErr}>{busy && <Loader2 size={15} className="animate-spin" />}Save new password</button></form>
+    <button type="button" className="btn-outline w-full !h-11 mt-3" data-testid="keep-password" onClick={() => { keepCurrentPassword(); nav('/') }}>Keep my current password</button>
   </Shell>
 }
 
