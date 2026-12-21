@@ -151,7 +151,7 @@ describe('guard script (made-up connection strings, no network)', () => {
     expect(r.status).toBe(0)
     const env = readFileSync(join(tmp, 'pgenv'), 'utf8')
     expect(env).toContain('PGSSLMODE=verify-full')
-    expect(env).toMatch(/PGSSLROOTCERT=(system|.+supabase-ca\.crt)/)
+    expect(env).toMatch(/PGSSLROOTCERT=\/.+\/supabase\/certs\/supabase-root-2021-ca\.crt\n/)
   })
   it.each([
     ['?sslmode=disable', `${good}?sslmode=disable`],
@@ -202,6 +202,15 @@ describe('guard script (made-up connection strings, no network)', () => {
   })
   it('refuses a CA value that is not a certificate', () => {
     expect(guard(good, { SUPABASE_SSL_ROOT_CERT: 'hello' }).status).not.toBe(0)
+  })
+  it('refuses a CA value whose middle was lost in copying', () => {
+    const r = guard(good, { SUPABASE_SSL_ROOT_CERT: '-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----' })
+    expect(r.status).not.toBe(0)
+    expect(r.stdout).toContain('Delete the variable')
+  })
+  it('the repository copy of the Supabase root CA has the pinned fingerprint', () => {
+    const fp = spawnSync('openssl', ['x509', '-in', 'supabase/certs/supabase-root-2021-ca.crt', '-noout', '-fingerprint', '-sha256'], { encoding: 'utf8' }).stdout
+    expect(fp.trim().split('=')[1]).toBe('80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA')
   })
   it('the files check refuses a commit or fingerprint that differs from the plan', () => {
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim()

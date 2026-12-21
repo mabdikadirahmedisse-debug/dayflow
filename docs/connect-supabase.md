@@ -41,11 +41,12 @@ shows you in Step 9.
 | `supabase/migrations/20261220000000_cloud_hardening.sql` | `eff82729f0a1b22e0825136474d08cf6a3f7a0408c15374c14dd193e918259a9` |
 | `supabase/checks/verify.sql` | `e17a58079bdbe5d8733871153a42acdbe419e14ab1b4cc8f19878c1846bba034` |
 | `.github/workflows/supabase-migrate.yml` | `ee35182a5e316cd2323be5ab94d07dfcd8fe85213723246bab8eb9b158c066c9` |
-| `.github/scripts/db-guard.sh` | `acb8eafceaae57631bb308d178e5585863c2e2f150bcb2eb298bb3ddc1db553b` |
+| `.github/scripts/db-guard.sh` | `a81e1e9413010b1c356f224a8d3fde87a8e4c4d5fb17349b06e45793d4e06e0d` |
 
-These are the files at commit `84cf0644b41d3a08582f87ec6315aa0f8cb30962` on branch
-`claude/cloud-auth-sync`. Later commits on that branch (up to `1cf5a58`, which added the browser
-preview) leave these four files, and the rehearsal tests, unchanged. (Earlier commits such as `afec4eb` have an older guard script with a different fingerprint.
+The guard script changed on 21 December 2026: it now verifies Supabase's pooler against the
+Supabase Root 2021 CA stored in `supabase/certs/supabase-root-2021-ca.crt` (SHA-256
+`80:70:25:AD:…:72:E6:CA:FA`, checked by the script itself), because the first real run showed the
+system CA list cannot verify the pooler. The migration and verify.sql are unchanged. (Earlier commits such as `afec4eb` have an older guard script with a different fingerprint.
 Don't start a run from them.)
 
 ### Is this free for this repository?
@@ -214,6 +215,10 @@ like a normal connection.
   it. Hence the commit check in Step 9.
 
 ### Step 5: Add Supabase's certificate, so the connection is verified (TLS)
+
+> **Update (21 Dec 2026): you can skip this step.** The certificate is now in the repository and the
+> workflow uses it automatically. Only add the variable if Supabase ever changes its certificate.
+> A real run showed Option B below (system certificate list) fails for the pooler.
 
 **Why.** The workflow always connects with `verify-full`. It checks that the server's certificate is
 genuine and belongs to the host name it dialled, *before* your password is sent. This stops someone

@@ -50,21 +50,28 @@ if not unquote(u.password):
     fail("SUPABASE_DB_URL has an empty password (value not shown).")
 print(f"connection string ok: host {host}, port {port or 5432}")
 PY
-  major=$(psql --version | sed -E 's/[^0-9]*([0-9]+).*/\1/')
   {
     echo "PGSSLMODE=verify-full"
     echo "PGCONNECT_TIMEOUT=20"
     echo "PGAPPNAME=dayflow-migration"
   } > "$RUNNER_TEMP/pgenv"
+  # Supabase's pooler presents a certificate signed by Supabase's own root CA (not a public CA), so the
+  # system CA list cannot verify it. The repository carries that public root certificate, pinned here by
+  # its SHA-256 fingerprint; SUPABASE_SSL_ROOT_CERT (optional) overrides it.
+  CA_SHA256="80:70:25:AD:50:D4:ED:21:9D:2C:9C:7D:29:9C:00:4F:82:4E:B0:0C:F7:F6:5A:FE:F6:07:D0:7B:72:E6:CA:FA"
+  CA_FILE="$PWD/supabase/certs/supabase-root-2021-ca.crt"
   if [ -n "${SUPABASE_SSL_ROOT_CERT:-}" ]; then
     printf '%s\n' "$SUPABASE_SSL_ROOT_CERT" > "$RUNNER_TEMP/supabase-ca.crt"
     grep -q -- '-----BEGIN CERTIFICATE-----' "$RUNNER_TEMP/supabase-ca.crt" || fail "SUPABASE_SSL_ROOT_CERT is not a PEM certificate"
+    openssl x509 -in "$RUNNER_TEMP/supabase-ca.crt" -noout 2>/dev/null \
+      || fail "SUPABASE_SSL_ROOT_CERT cannot be read as a certificate (text missing or line breaks lost). Delete the variable to use the certificate in the repository."
     echo "PGSSLROOTCERT=$RUNNER_TEMP/supabase-ca.crt" >> "$RUNNER_TEMP/pgenv"
     echo "TLS: verify-full against SUPABASE_SSL_ROOT_CERT"
   else
-    [ "$major" -ge 16 ] || fail "psql $major cannot use the system CA list; set SUPABASE_SSL_ROOT_CERT"
-    echo "PGSSLROOTCERT=system" >> "$RUNNER_TEMP/pgenv"
-    echo "TLS: verify-full against the system CA list"
+    fp=$(openssl x509 -in "$CA_FILE" -noout -fingerprint -sha256 2>/dev/null | cut -d= -f2)
+    [ "$fp" = "$CA_SHA256" ] || fail "supabase/certs/supabase-root-2021-ca.crt does not match the pinned Supabase Root 2021 CA fingerprint"
+    echo "PGSSLROOTCERT=$CA_FILE" >> "$RUNNER_TEMP/pgenv"
+    echo "TLS: verify-full against Supabase Root 2021 CA (repository copy, SHA-256 80:70:25:AD...72:E6:CA:FA)"
   fi
   ;;
 *) fail "usage: db-guard.sh files|connection" ;;
