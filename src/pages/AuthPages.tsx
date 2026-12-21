@@ -21,6 +21,7 @@ function Shell({ title, sub, children, foot }: { title: string; sub?: ReactNode;
         <h1 className="h-display text-2xl">{title}</h1>{sub && <p className="text-sm text-ink-400 mt-1.5">{sub}</p>}
         <div className="mt-7">{children}</div>
         {foot && <div className="mt-6 text-sm text-ink-500">{foot}</div>}
+        <div className="mt-10 flex gap-4 text-[11px] text-ink-500"><a className="hover:text-ink-300" href={import.meta.env.BASE_URL + 'privacy.html'} data-testid="privacy-link">Privacy Policy</a><a className="hover:text-ink-300" href={import.meta.env.BASE_URL + 'terms.html'}>Terms of Service</a></div>
         {LOCAL_MODE && <div className="mt-8 flex gap-2 rounded-xl border border-ink-800 p-3 text-[11px] text-ink-500 leading-relaxed" data-testid="dev-mode-note"><HardDrive size={14} className="shrink-0 mt-0.5" /><span><b className="text-ink-300">Development mode.</b> Accounts and data stay in this browser only. The public version of DAYFLOW always uses cloud accounts.</span></div>}
       </div>
     </div>
