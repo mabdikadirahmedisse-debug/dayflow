@@ -1,9 +1,9 @@
-import { useState, ReactNode } from 'react'
+import { useState, useEffect, ReactNode } from 'react'
 import { Spinner } from '../components/ui'
 import { Link, useNavigate } from 'react-router-dom'
 import { Mail, Lock, User, Loader2, AlertCircle, CheckCircle2, HardDrive, CloudOff, KeyRound } from 'lucide-react'
 import { signIn, signUp, signInWithGoogle, requestPasswordReset, setNewPasswordFromLink, verifyRecoveryCode, keepCurrentPassword, validatePassword, validEmail, resendVerification, useAuth, takeSessionEndedNotice } from '../lib/auth'
-import { authRedirectError } from '../lib/authMessages'
+import { authRedirectError, cooldownLeft } from '../lib/authMessages'
 import { CLOUD, LOCAL_MODE, BACKEND } from '../lib/supabase'
 import { Logo } from '../components/Logo'
 
@@ -39,6 +39,17 @@ function Google({ setErr }: { setErr: (e: string) => void }) {
     <div className="flex items-center gap-3 my-5 text-[11px] uppercase tracking-widest text-ink-500"><span className="h-px flex-1 bg-ink-800" />or<span className="h-px flex-1 bg-ink-800" /></div></>
 }
 
+/** A clearly visible "send again" button with a countdown while the 60-second resend limit applies. */
+function SendAgain({ label, cooldownKey, send }: { label: string; cooldownKey: string; send: () => Promise<{ error?: string }> }) {
+  const [wait, setWait] = useState(() => cooldownLeft(cooldownKey)); const [msg, setMsg] = useState<string | null>(null); const [busy, setBusy] = useState(false)
+  useEffect(() => { const t = setInterval(() => setWait(cooldownLeft(cooldownKey)), 1000); return () => clearInterval(t) }, [cooldownKey])
+  return <div className="mt-3">
+    <button type="button" className="btn-outline w-full !h-11" data-testid="send-again" disabled={busy || wait > 0} onClick={async () => { setBusy(true); setMsg(null); const r = await send(); setBusy(false); setMsg(r.error ?? 'Sent. Check your inbox and spam folder.'); setWait(cooldownLeft(cooldownKey)) }}>
+      {busy && <Loader2 size={15} className="animate-spin" />}{wait > 0 ? `${label} in ${wait} s` : label}</button>
+    {msg && <div className="mt-2 text-xs text-ink-400" role="status">{msg}</div>}
+  </div>
+}
+
 export function LoginPage() {
   const nav = useNavigate(); const [email, setEmail] = useState(''); const [pw, setPw] = useState(''); const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(() => authRedirectError(location.href))
@@ -59,9 +70,9 @@ export function LoginPage() {
   </Shell>
 }
 export function SignupPage() {
-  const nav = useNavigate(); const [f, setF] = useState({ name: '', email: '', pw: '' }); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [verify, setVerify] = useState(false); const [resent, setResent] = useState<string | null>(null)
+  const nav = useNavigate(); const [f, setF] = useState({ name: '', email: '', pw: '' }); const [err, setErr] = useState<string | null>(null); const [busy, setBusy] = useState(false); const [verify, setVerify] = useState(false)
   const pwErr = f.pw ? validatePassword(f.pw) : null
-  if (verify) return <Shell title="Check your email" sub={<>We sent a verification link to <b className="text-ink-200">{f.email}</b>. Open it to activate your account. It can take a few minutes; check your spam folder too.</>} foot={<><button className="underline" onClick={async () => { const r = await resendVerification(f.email); setResent(r.error ?? 'Sent again.') }}>Resend email</button> · <Link to="/login" className="underline">Back to sign in</Link>{resent && <div className="mt-2 text-xs" role="status">{resent}</div>}</>}><CheckCircle2 size={40} className="text-accent" /></Shell>
+  if (verify) return <Shell title="Check your email" sub={<>We sent a verification link to <b className="text-ink-200">{f.email}</b>. Open it to activate your account. It can take a few minutes; check your spam folder too.</>} foot={<Link to="/login" className="underline">Back to sign in</Link>}><CheckCircle2 size={40} className="text-accent" /><SendAgain label="Send email again" cooldownKey={'resend:' + f.email.trim().toLowerCase()} send={() => resendVerification(f.email)} /></Shell>
   return <Shell title="Create your account" sub="Free forever. No credit card, no trial, no limits." foot={<>Already have an account? <Link to="/login" className="text-ink-100 underline underline-offset-2">Sign in</Link></>}>
     <Google setErr={setErr} />
     <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); if (!f.name.trim()) { setErr('Enter your name.'); return } setBusy(true); const r = await signUp(f.email, f.pw, f.name); setBusy(false); if (r.error) setErr(r.error); else if (r.needsVerification) setVerify(true); else nav('/onboarding') }}>
@@ -77,13 +88,14 @@ export function SignupPage() {
 export function ForgotPage() {
   const nav = useNavigate()
   const [email, setEmail] = useState(''); const [state, setState] = useState<'idle' | 'sent' | 'local'>('idle'); const [err, setErr] = useState<string | null>(null)
-  const [code, setCode] = useState(''); const [busy, setBusy] = useState(false); const [resent, setResent] = useState<string | null>(null)
-  if (state === 'sent') return <Shell title="Check your email" sub={<>If an account exists for <b className="text-ink-200">{email}</b>, we sent it a code and a link. Enter the code here, or tap the link in the email. It can take a few minutes; check your spam folder too.</>} foot={<><button type="button" className="underline" onClick={async () => { const r = await requestPasswordReset(email); setResent(r.error ?? 'Sent again.') }}>Send a new code</button> · <Link to="/login" className="underline">Back to sign in</Link>{resent && <div className="mt-2 text-xs" role="status">{resent}</div>}</>}>
+  const [code, setCode] = useState(''); const [busy, setBusy] = useState(false)
+  if (state === 'sent') return <Shell title="Check your email" sub={<>If an account exists for <b className="text-ink-200">{email}</b>, we sent it a code and a link. Enter the code here, or tap the link in the email. It can take a few minutes; check your spam folder too.</>} foot={<Link to="/login" className="underline">Back to sign in</Link>}>
     <form className="space-y-3" data-testid="reset-code-form" onSubmit={async e => { e.preventDefault(); setErr(null); setBusy(true); const r = await verifyRecoveryCode(email, code); setBusy(false); if (r.error) setErr(r.error); else nav('/reset') }}>
       <In icon={<KeyRound size={16} />} inputMode="numeric" autoComplete="one-time-code" placeholder="Code from the email" value={code} onChange={e => setCode(e.target.value)} aria-label="Code from the email" data-testid="reset-code" />
       <Err e={err} />
       <button className="btn-primary w-full !h-11" disabled={busy || code.replace(/\s/g, '').length < 6}>{busy && <Loader2 size={15} className="animate-spin" />}Continue</button>
     </form>
+    <SendAgain label="Send code again" cooldownKey={'reset:' + email.trim().toLowerCase()} send={() => requestPasswordReset(email)} />
   </Shell>
   return <Shell title="Reset your password" sub={CLOUD ? 'We’ll email you a code and a secure link.' : undefined} foot={<Link to="/login" className="underline">Back to sign in</Link>}>
     {CLOUD ? <form className="space-y-3" onSubmit={async e => { e.preventDefault(); setErr(null); const r = await requestPasswordReset(email); if (r.error) setErr(r.error); else setState('sent') }}>
