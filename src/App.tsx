@@ -1,6 +1,6 @@
 import { useEffect, lazy, Suspense } from 'react'
 import { BrowserRouter, MemoryRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom'
-import { useAuth, initAuth, signOut } from './lib/auth'
+import { useAuth, initAuth, signOut, isRecoverySession } from './lib/auth'
 import { usePrefs, useStore } from './lib/store'
 import { useBootState, bootstrap } from './lib/sync'
 import { startReminders } from './lib/notify'
@@ -78,7 +78,7 @@ function Public({ children }: { children: JSX.Element }) {
   const s = useAuth()
   if (s === 'loading') return <div className="h-full flex items-center justify-center"><Spinner size={20} /></div>
   if (s === 'unconfigured') return <NotConnectedPage />
-  return s === 'signedIn' ? <Navigate to="/" replace /> : children
+  return s === 'signedIn' ? <Navigate to={isRecoverySession() ? '/reset' : '/'} replace /> : children
 }
 
 function ResetGuard() { return useAuth() === 'unconfigured' ? <NotConnectedPage /> : <ResetPage /> }

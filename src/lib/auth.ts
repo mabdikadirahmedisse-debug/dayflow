@@ -143,6 +143,19 @@ export async function requestPasswordReset(email: string): Promise<{ error?: str
   if (error) return { error: friendlyAuthError(error.message) }
   startCooldown('reset:' + email); return {}
 }
+/** Signs in with the code from the password-reset email (Supabase recovery OTP), as an alternative to the link.
+ *  The session is marked as a recovery session, so the app then asks whether to set a new password. */
+export async function verifyRecoveryCode(email: string, code: string): Promise<{ error?: string }> {
+  if (!supabase) return { error: 'local' }
+  const token = code.replace(/\s/g, '')
+  if (!/^\d{6,10}$/.test(token)) return { error: 'Enter the code from the email (numbers only).' }
+  recovery = true
+  const { error } = await supabase.auth.verifyOtp({ email: email.trim().toLowerCase(), token, type: 'recovery' })
+  if (error) { recovery = false; return { error: /expired|invalid/i.test(error.message) ? 'That code is wrong or has expired. Check the latest email, or request a new code.' : friendlyAuthError(error.message) } }
+  return {}
+}
+/** The user chose to keep their current password after signing in with a reset code or link. */
+export function keepCurrentPassword() { recovery = false }
 export async function changePassword(current: string, next: string): Promise<{ error?: string }> {
   const pe = validatePassword(next); if (pe) return { error: pe }
   if (supabase) {
