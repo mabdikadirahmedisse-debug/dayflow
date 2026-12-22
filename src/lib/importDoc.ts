@@ -175,7 +175,7 @@ function plannerItems(rows: string[][], col: number, ctx: ImportCtx, order: 'DMY
       let lessonKey: string | null = null
       if (!isBlank(topic)) {
         lessonKey = mkKey()
-        const named = `${lessonLabel}: ${topic.replace(/^(lesson|lecture|session)\s*\d+\s*[:.\-–]\s*/i, '')}`
+        const named = `${lessonLabel}: ${topic.replace(/^(lesson|lecture|session)\s*\d+(?![.\d])\s*[:.\-–]\s*/i, '')}`
         const pages = page && /^[\d\s,.\-–]+$/.test(page) && /\d/.test(page) ? `, pages ${page.replace(/\.0$/, '')}` : ''
         const notes = [page && !isBlank(page) && !pages ? `Pages: ${page}` : '', outcome && !isBlank(outcome) ? cap(outcome, 600) : ''].filter(Boolean).join('\n')
         items.push({ key: lessonKey, title: cap(named + pages, 160), notes, dueDate: null, priority: URGENT.test(topic) ? 2 : 4, group, section: 'Lessons', kind: 'lesson', parentKey: null })
