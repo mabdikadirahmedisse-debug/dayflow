@@ -1,5 +1,6 @@
 import { ReactNode, useRef, useState, useEffect } from 'react'
-import { Sparkles, Send, Info, Check, CalendarClock, Flag, ListTree, AlertTriangle, Plus } from 'lucide-react'
+import { Sparkles, Send, Info, Check, CalendarClock, Flag, ListTree, AlertTriangle, Plus, FileUp } from 'lucide-react'
+import { Link } from 'react-router-dom'
 import { getState, useData, usePrefs, tx } from '../lib/store'
 import { useToday } from '../lib/selectors'
 import { workloadSummary, suggestPriorities, approachingDeadlines, findConflicts, planDay, suggestSchedule, breakDown, parseMany, detectIntent } from '../lib/assistant'
@@ -25,6 +26,7 @@ export function AssistantPage() {
   }
   return <><PageHeader icon={<Sparkles size={24} className="text-ink-400" />} title="Assistant" subtitle="Plans, priorities and summaries computed on your device." />
     <div className="flex items-start gap-2 rounded-xl border border-ink-800 bg-ink-900/50 px-4 py-3 mb-5 text-xs text-ink-400"><Info size={14} className="shrink-0 mt-0.5" /><span>This assistant is <b className="text-ink-200">rule-based</b> and runs entirely in your browser. It does not use an AI model or any paid service, and it never changes anything until you press <b className="text-ink-200">Apply</b>.</span></div>
+    <Link to="/import" className="flex items-center gap-2 rounded-xl border border-ink-800 px-4 py-3 mb-5 text-sm text-ink-200 hover:border-ink-600" data-testid="assistant-import"><FileUp size={15} className="text-ink-400" />Have a PDF or Excel file? <span className="text-ink-400">Import it and DAYFLOW organizes it into tasks.</span></Link>
     <div className="space-y-4 mb-40 md:mb-28">{msgs.map(m => <div key={m.id} className={cx('flex', m.role === 'user' ? 'justify-end' : 'justify-start')}>
       <div className={cx('max-w-[95%] md:max-w-[85%] rounded-2xl px-4 py-3 text-sm', m.role === 'user' ? 'bg-ink-50 text-ink-950' : 'card !rounded-2xl text-ink-200 w-full')}>{m.body}</div></div>)}<div ref={end} /></div>
     <div className="fixed bottom-16 md:bottom-0 left-0 md:left-[268px] right-0 bg-ink-950/95 backdrop-blur border-t border-ink-800 px-4 md:px-8 py-3 z-20">

@@ -21,6 +21,7 @@ const GoalsPage = lazy(() => import('./pages/GoalsPage').then(m => ({ default: m
 const FinancePage = lazy(() => import('./pages/FinancePage').then(m => ({ default: m.FinancePage })))
 const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then(m => ({ default: m.AnalyticsPage })))
 const AssistantPage = lazy(() => import('./pages/AssistantPage').then(m => ({ default: m.AssistantPage })))
+const ImportPage = lazy(() => import('./pages/ImportPage').then(m => ({ default: m.ImportPage })))
 const SearchPage = lazy(() => import('./pages/SearchPage').then(m => ({ default: m.SearchPage })))
 const ActivityPage = lazy(() => import('./pages/ActivityPage').then(m => ({ default: m.ActivityPage })))
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })))
@@ -98,7 +99,7 @@ export default function App() {
         <Route path="project/:id" element={<ProjectPage />} /><Route path="projects" element={<ProjectsManagePage />} />
         <Route path="filters" element={<FiltersPage />} /><Route path="filters/:id" element={<FilterPage />} /><Route path="label/:id" element={<LabelPage />} />
         <Route path="calendar" element={<CalendarPage />} /><Route path="habits" element={<HabitsPage />} /><Route path="notes" element={<NotesPage />} /><Route path="goals" element={<GoalsPage />} /><Route path="finance" element={<FinancePage />} />
-        <Route path="analytics" element={<AnalyticsPage />} /><Route path="assistant" element={<AssistantPage />} /><Route path="search" element={<SearchPage />} /><Route path="settings" element={<SettingsPage />} /><Route path="activity" element={<ActivityPage />} />
+        <Route path="analytics" element={<AnalyticsPage />} /><Route path="assistant" element={<AssistantPage />} /><Route path="import" element={<ImportPage />} /><Route path="search" element={<SearchPage />} /><Route path="settings" element={<SettingsPage />} /><Route path="activity" element={<ActivityPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

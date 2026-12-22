@@ -1,6 +1,6 @@
 import { useState, useEffect, ReactNode, Suspense } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { History, LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
+import { History, LayoutDashboard, Inbox, CalendarCheck2, CalendarRange, CalendarDays, SlidersHorizontal, AlertCircle, ListTodo, CheckCircle2, Flag, Repeat2, NotebookPen, Target, Wallet, BarChart3, Sparkles, FileUp, Settings, Plus, Search, Menu as MenuIcon, X, ChevronDown, ChevronRight, Bell, Cloud, CloudOff, HardDrive, RefreshCw, FolderPlus, MoreHorizontal, Pencil, Trash2, Star, LogOut, Folder as FolderIcon } from 'lucide-react'
 import { useData, useStore, storageError } from '../lib/store'
 import { useToday, projectProgress } from '../lib/selectors'
 import { openQuickAdd, setPalette } from '../lib/ui'
@@ -77,6 +77,7 @@ function Sidebar({ onNav }: { onNav?: () => void }) {
       <Group title="Insight">
         <Item to="/analytics" icon={<BarChart3 size={15} />} label="Analytics" onNav={onNav} />
         <Item to="/assistant" icon={<Sparkles size={15} />} label="Assistant" onNav={onNav} />
+        <Item to="/import" icon={<FileUp size={15} />} label="Import a file" onNav={onNav} />
       </Group>
       {fav.length > 0 && <Group title="Favorites">{fav.map(pLink)}</Group>}
       <Group title="Projects" action={<div className="flex"><button className="btn-icon !h-6 !w-6" onClick={async () => { const n = await promptDialog('New folder', '', 'e.g. Personal'); if (n) { createFolder(n); toast('Folder created') } }} aria-label="New folder" title="New folder"><FolderPlus size={13} /></button><button className="btn-icon !h-6 !w-6" onClick={() => setEditor(true)} aria-label="New project" title="New project" data-testid="new-project"><Plus size={14} /></button></div>}>

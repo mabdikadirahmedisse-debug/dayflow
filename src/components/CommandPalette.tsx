@@ -8,7 +8,7 @@ import { saveNote } from '../lib/actions'
 import { Modal, toast } from './ui'
 
 interface Row { id: string; group: string; icon: ReactNode; title: string; sub?: string; run: () => void }
-const PAGES: [string, string][] = [['Dashboard', '/'], ['Inbox', '/inbox'], ['Today', '/today'], ['Upcoming', '/upcoming'], ['Overdue', '/overdue'], ['All tasks', '/all'], ['Completed', '/completed'], ['Activity', '/activity'], ['Priorities', '/priorities'], ['Filters & Labels', '/filters'], ['Calendar', '/calendar'], ['Habits', '/habits'], ['Notes', '/notes'], ['Goals', '/goals'], ['Finance', '/finance'], ['Analytics', '/analytics'], ['Assistant', '/assistant'], ['Search', '/search'], ['Settings', '/settings'], ['Projects', '/projects']]
+const PAGES: [string, string][] = [['Dashboard', '/'], ['Inbox', '/inbox'], ['Today', '/today'], ['Upcoming', '/upcoming'], ['Overdue', '/overdue'], ['All tasks', '/all'], ['Completed', '/completed'], ['Activity', '/activity'], ['Priorities', '/priorities'], ['Filters & Labels', '/filters'], ['Calendar', '/calendar'], ['Habits', '/habits'], ['Notes', '/notes'], ['Goals', '/goals'], ['Finance', '/finance'], ['Analytics', '/analytics'], ['Assistant', '/assistant'], ['Import a file (PDF, Excel)', '/import'], ['Search', '/search'], ['Settings', '/settings'], ['Projects', '/projects']]
 
 export function CommandPalette() {
   const { palette } = useUI(); const nav = useNavigate()
